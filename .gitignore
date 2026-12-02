@@ -6,6 +6,9 @@ AGENTS.md
 .serena/
 rgrok_application*
 
+# Rust build artifacts
+target/
+
 # Go build and test artifacts
 *.test
 *.out
