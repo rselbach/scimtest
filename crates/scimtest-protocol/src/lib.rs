@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 #[cfg(test)]
 mod tests;
+pub mod update_feed;
 
 pub const MAX_BODY: usize = 32 << 20;
 pub const MAX_MESSAGE: usize = MAX_BODY.div_ceil(3) * 4 + (1 << 20);

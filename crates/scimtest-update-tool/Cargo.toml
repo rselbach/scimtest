@@ -11,7 +11,7 @@ base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
 ed25519-dalek.workspace = true
-scimtest-core = { path = "../scimtest-core" }
+scimtest-protocol.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]

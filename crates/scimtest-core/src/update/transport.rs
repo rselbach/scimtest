@@ -1,4 +1,4 @@
-use super::{Artifact, Release, feed::MAX_FEED_BYTES, verify_feed};
+use super::{Artifact, MAX_FEED_BYTES, Release, verify_feed};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{

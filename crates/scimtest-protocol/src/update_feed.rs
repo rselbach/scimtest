@@ -3,7 +3,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
-pub(super) const MAX_FEED_BYTES: usize = 64 * 1024;
+pub const FEED_URL: &str = "https://rselbach.github.io/scimtest/update.json";
+pub const PUBLIC_KEY: &str = "2obyIySbPw8xSuXQwzSw2sCbOixUww08jk95se82unc=";
+pub const BUNDLE_ID: &str = "com.rselbach.scimtest";
+pub const MAX_FEED_BYTES: usize = 64 * 1024;
 const SIGNING_CONTEXT: &[u8] = b"scimtest-update-feed-v1\n";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -106,7 +109,7 @@ pub fn sign_feed(release: &Release, key: &SigningKey) -> Result<Vec<u8>> {
 fn validate_release(release: &Release) -> Result<()> {
     ensure!(release.schema == 1, "unsupported update feed schema");
     ensure!(
-        release.app == super::BUNDLE_ID,
+        release.app == BUNDLE_ID,
         "update feed is for another application"
     );
     ensure!(

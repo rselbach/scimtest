@@ -5519,9 +5519,13 @@ dependencies = [
 name = "scimtest-protocol"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
+ "ed25519-dalek 2.2.0",
+ "percent-encoding",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -5565,7 +5569,7 @@ dependencies = [
  "chrono",
  "clap",
  "ed25519-dalek 2.2.0",
- "scimtest-core",
+ "scimtest-protocol",
  "sha2 0.10.9",
  "tempfile",
 ]

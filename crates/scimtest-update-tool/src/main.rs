@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand};
 use ed25519_dalek::{Signer, SigningKey};
-use scimtest_core::update::{self, Artifact, Release};
+use scimtest_protocol::update_feed::{self as update, Artifact, Release};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::PathBuf};
 
