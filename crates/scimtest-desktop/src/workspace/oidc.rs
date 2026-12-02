@@ -1,20 +1,36 @@
-use super::Workspace;
-pub(super) mod view;
+use std::collections::BTreeSet;
+
+use rune::TextEdit;
 use scimtest_core::oidc::{Faults, Identity, PlaygroundInput, ProtocolError};
 use serde_json::Value;
+
+use super::{Workspace, WorkspacePanel};
+
+pub(super) mod view;
 
 #[derive(Default)]
 pub(super) struct Inspector {
     pub user: String,
+    pub login_identifier: TextEdit,
+    #[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
+    pub mfa: bool,
     pub keys: Vec<scimtest_core::signing::SigningKeyView>,
     pub fault: &'static str,
-    refresh: bool,
+    pub refresh: bool,
+    #[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
+    pub refresh_scope: TextEdit,
     pub result: Option<Value>,
     pub inspections: Vec<Value>,
     pub sessions: Vec<Value>,
     pub holders: Vec<Value>,
-    flows: Vec<Value>,
+    pub flows: Vec<Value>,
+    pub expanded_inspections: BTreeSet<usize>,
+    pub expanded_flows: BTreeSet<usize>,
+    pub previous_claims_open: bool,
+    pub rotate_grace: &'static str,
+    pub rotate_validity: &'static str,
 }
+
 impl Workspace {
     pub(super) fn refresh_identity(&mut self) {
         let Some(id) = self.selected.clone() else {
@@ -88,6 +104,7 @@ impl Workspace {
             },
         );
     }
+
     pub(super) fn identity_command(
         &mut self,
         action: impl FnOnce(Identity, String) -> Result<String, ProtocolError> + Send + 'static,
@@ -128,30 +145,65 @@ impl Workspace {
             },
         );
     }
+
     pub(super) fn run_oidc(&mut self) {
+        self.execute_oidc_playground(false, String::new());
+    }
+
+    #[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
+    pub(super) fn run_oidc_refresh(&mut self) {
+        let scope = self.oidc.refresh_scope.text.trim().to_owned();
+        self.execute_oidc_playground(true, scope);
+    }
+
+    fn execute_oidc_playground(&mut self, force_refresh: bool, refresh_scope: String) {
         if self.busy {
             return;
         }
         let Some(directory) = self.directory() else {
             return;
         };
-        let user = directory
+        let identifier_mode = directory.environment.settings.chooser_mode == "identifier";
+        let active_users: Vec<_> = directory
             .projected_users()
             .into_iter()
             .filter(|user| user.fields.active && !user.deleted)
-            .min_by_key(|user| user.id != self.oidc.user);
-        let Some(user) = user else {
-            self.fail("Select an active user to run sign-in".into());
-            return;
+            .collect();
+        let entered_identifier = self.oidc.login_identifier.text.trim().to_owned();
+        let (user_id, login_identifier) = if identifier_mode && !entered_identifier.is_empty() {
+            let matched = active_users
+                .iter()
+                .find(|user| {
+                    user.fields.email.eq_ignore_ascii_case(&entered_identifier)
+                        || user
+                            .fields
+                            .username
+                            .eq_ignore_ascii_case(&entered_identifier)
+                })
+                .map(|user| user.id.clone())
+                .unwrap_or_default();
+            (matched, entered_identifier)
+        } else {
+            let user = active_users
+                .into_iter()
+                .min_by_key(|user| user.id != self.oidc.user);
+            let Some(user) = user else {
+                self.fail("Select an active user to run sign-in".into());
+                return;
+            };
+            (user.id, user.fields.email)
         };
         let id = directory.environment.id.clone();
+        let refresh = force_refresh || self.oidc.refresh;
         let input = PlaygroundInput {
-            user_id: user.id,
-            login_identifier: user.fields.email,
-            refresh: self.oidc.refresh,
-            refresh_scope: String::new(),
+            user_id,
+            login_identifier,
+            refresh,
+            refresh_scope,
             faults: fault(self.oidc.fault),
         };
+        self.open_panel(WorkspacePanel::OidcPlayground);
+        self.oidc.previous_claims_open = false;
         let store = self.store.clone();
         let base = self.api_url.clone();
         let request_id = id.clone();
@@ -168,7 +220,11 @@ impl Workspace {
                         view.failed = result.get("error").is_some();
                         view.message = result["error"]
                             .as_str()
-                            .unwrap_or("Sign-in completed")
+                            .unwrap_or(if refresh {
+                                "Tokens refreshed"
+                            } else {
+                                "Sign-in completed"
+                            })
                             .into();
                         view.oidc.result = Some(result);
                     }
@@ -194,7 +250,7 @@ struct Snapshot {
     lifecycle: Vec<scimtest_core::oidc::LifecycleRun>,
 }
 
-fn fault(name: &str) -> Option<Faults> {
+pub(in crate::workspace) fn fault(name: &str) -> Option<Faults> {
     let mut fault = Faults::default();
     match name {
         "Expired ID token" => fault.id_token_ttl = Some("-1m".into()),

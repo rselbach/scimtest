@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use scimtest_core::oidc::{Faults, Identity, Parameters, ProtocolError, SamlAuthorization};
 use serde_json::Value;
 
@@ -9,11 +11,12 @@ mod view;
 pub(super) struct Inspector {
     pub user: String,
     pub fault: &'static str,
-    pub section: &'static str,
-    mfa: bool,
+    pub mfa: bool,
     cookie: String,
     pub inspections: Vec<Value>,
     pub logouts: Vec<Value>,
+    pub expanded_inspections: BTreeSet<usize>,
+    pub logout_bindings: BTreeMap<String, &'static str>,
 }
 
 impl Workspace {
