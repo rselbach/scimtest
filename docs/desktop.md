@@ -15,6 +15,9 @@ development libraries:
 ./packaging/rust/install-linux-deps.sh
 ```
 
+Pass `--build-only` for compile-time libraries only, or `--packaging-only` for
+package-building and Xvfb smoke-test runtime tools.
+
 Start the desktop app or the headless local API runner:
 
 ```sh
@@ -52,14 +55,18 @@ SCIMTEST_APPLICATION_PROFILE_ID='<32-character-profile-id>' \
   ./packaging/rust/build-desktop.sh build/scimtest-desktop 0.0.0 macos
 ```
 
-Use `deb`, `rpm`, or `pkg.tar.zst` instead of `macos` for Linux. Each Linux
-packaging script takes four arguments: binary, output package, version, and
-architecture (`amd64` or `arm64`). Packages declare the window-system and Vulkan
-runtime dependencies.
+Use `linux` instead of `macos` to build a single Linux desktop binary without
+embedding a package format (or pass `deb`, `rpm`, or `pkg.tar.zst` to embed a
+fallback `SCIMTEST_PACKAGE_KIND` directly). Each Linux packaging script takes
+four arguments: binary, output package, version, and architecture (`amd64` or
+`arm64`), and writes `/usr/share/scimtest-desktop/package-kind` so the binary
+detects its package format at runtime. Packages declare the window-system and
+Vulkan runtime dependencies.
 
-The release workflow builds Rust across macOS arm64 and Linux (`deb`, `rpm`,
-`pkg.tar.zst`), signs and notarizes the macOS app and DMG, verifies installed
-Linux packages under Xvfb, and publishes the archives, signed update feed,
-legacy Sparkle appcast, and Homebrew cask on tagged `v*` releases. The updater
-retains its pinned signing key (`packaging/macos/update-requirement.txt`),
-Developer ID, and notarization requirements.
+The release workflow builds Rust once on Linux (`linux`) and packages that
+single binary into `.deb`, `.rpm`, and `.pkg.tar.zst` (alongside macOS arm64),
+signs and notarizes the macOS app and DMG, verifies installed Linux packages
+under Xvfb, and publishes the archives, signed update feed, legacy Sparkle
+appcast, and Homebrew cask on tagged `v*` releases. The updater retains its
+pinned signing key (`packaging/macos/update-requirement.txt`), Developer ID, and
+notarization requirements.

@@ -13,6 +13,43 @@ use crate::{
     workspace::{Workspace, view::rule},
 };
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn valid_package_kind(raw: &str) -> Option<String> {
+    let kind = raw.trim();
+    matches!(kind, "deb" | "rpm" | "pkg.tar.zst").then(|| kind.to_owned())
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn resolve_linux_package_kind(
+    exe: Option<&Path>,
+    system_marker: &Path,
+    compiled: Option<&str>,
+) -> Option<String> {
+    let relative_marker = exe
+        .and_then(Path::parent)
+        .map(|dir| dir.join("../share/scimtest-desktop/package-kind"));
+    for path in [relative_marker.as_deref(), Some(system_marker)]
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(contents) = std::fs::read_to_string(path)
+            && let Some(kind) = valid_package_kind(&contents)
+        {
+            return Some(kind);
+        }
+    }
+    compiled.and_then(valid_package_kind)
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn linux_package_kind() -> Option<String> {
+    resolve_linux_package_kind(
+        std::env::current_exe().ok().as_deref(),
+        Path::new("/usr/share/scimtest-desktop/package-kind"),
+        option_env!("SCIMTEST_PACKAGE_KIND"),
+    )
+}
+
 pub fn new(state_file: &Path) -> Result<Updater> {
     #[cfg(target_os = "macos")]
     let (current, installer, platform) = {
@@ -30,11 +67,7 @@ pub fn new(state_file: &Path) -> Result<Updater> {
     #[cfg(not(target_os = "macos"))]
     let (current, installer, platform) = {
         let version = option_env!("SCIMTEST_VERSION").unwrap_or("0.0.0");
-        let kind = option_env!("SCIMTEST_PACKAGE_KIND").unwrap_or("");
-        ensure!(
-            matches!(kind, "deb" | "rpm" | "pkg.tar.zst"),
-            "this build has no Linux package kind"
-        );
+        let kind = linux_package_kind().context("this build has no Linux package kind")?;
         (
             update::Install {
                 version: version.into(),
@@ -50,7 +83,7 @@ pub fn new(state_file: &Path) -> Result<Updater> {
                     "x86_64"
                 }
                 .into(),
-                kind: kind.into(),
+                kind,
             },
         )
     };
@@ -440,5 +473,84 @@ impl Workspace {
                 view.refresh_menus();
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_linux_package_kind;
+    use std::path::Path;
+
+    #[test]
+    fn resolves_relative_marker_next_to_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        let share_dir = dir.path().join("share/scimtest-desktop");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&share_dir).unwrap();
+        std::fs::write(share_dir.join("package-kind"), "rpm\n").unwrap();
+        let exe = bin_dir.join("scimtest-desktop");
+        let missing_system = dir.path().join("missing/package-kind");
+
+        let kind = resolve_linux_package_kind(Some(&exe), &missing_system, Some("deb"));
+        assert_eq!(kind.as_deref(), Some("rpm"));
+    }
+
+    #[test]
+    fn falls_back_to_system_marker_when_relative_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("scimtest-desktop");
+        let system_marker = dir.path().join("system-package-kind");
+        std::fs::write(&system_marker, "  deb \n").unwrap();
+
+        let kind = resolve_linux_package_kind(Some(&exe), &system_marker, Some("rpm"));
+        assert_eq!(kind.as_deref(), Some("deb"));
+    }
+
+    #[test]
+    fn falls_back_to_compiled_env_when_markers_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("bin/scimtest-desktop");
+        let system_marker = dir.path().join("missing/package-kind");
+
+        let kind = resolve_linux_package_kind(Some(&exe), &system_marker, Some("pkg.tar.zst"));
+        assert_eq!(kind.as_deref(), Some("pkg.tar.zst"));
+    }
+
+    #[test]
+    fn ignores_invalid_and_whitespace_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        let share_dir = dir.path().join("share/scimtest-desktop");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&share_dir).unwrap();
+        std::fs::write(share_dir.join("package-kind"), "   \n").unwrap();
+        let exe = bin_dir.join("scimtest-desktop");
+        let system_marker = dir.path().join("system-package-kind");
+        std::fs::write(&system_marker, "appimage\n").unwrap();
+
+        assert_eq!(
+            resolve_linux_package_kind(Some(&exe), &system_marker, Some("tar.gz")),
+            None
+        );
+        assert_eq!(
+            resolve_linux_package_kind(None, Path::new("/nonexistent/package-kind"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn accepts_all_supported_linux_package_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let system_marker = dir.path().join("package-kind");
+        for expected in ["deb", "rpm", "pkg.tar.zst"] {
+            std::fs::write(&system_marker, format!("{expected}\n")).unwrap();
+            assert_eq!(
+                resolve_linux_package_kind(None, &system_marker, None).as_deref(),
+                Some(expected)
+            );
+        }
     }
 }

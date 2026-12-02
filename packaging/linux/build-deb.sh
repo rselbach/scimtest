@@ -65,7 +65,8 @@ main() {
     "${stage_dir}/usr/bin" \
     "${stage_dir}/usr/share/applications" \
     "${stage_dir}/usr/share/doc/scimtest-desktop" \
-    "${stage_dir}/usr/share/icons/hicolor/1024x1024/apps"
+    "${stage_dir}/usr/share/icons/hicolor/1024x1024/apps" \
+    "${stage_dir}/usr/share/scimtest-desktop"
   install -m 0755 "${binary_path}" \
     "${stage_dir}/usr/bin/scimtest-desktop"
   install -m 0644 "${script_dir}/com.rselbach.scimtest.desktop" \
@@ -74,6 +75,8 @@ main() {
     "${stage_dir}/usr/share/icons/hicolor/1024x1024/apps/scimtest.png"
   install -m 0644 "${project_root}/LICENSE" \
     "${stage_dir}/usr/share/doc/scimtest-desktop/copyright"
+  printf 'deb\n' >"${stage_dir}/usr/share/scimtest-desktop/package-kind"
+  chmod 0644 "${stage_dir}/usr/share/scimtest-desktop/package-kind"
 
   cat >"${stage_dir}/DEBIAN/control" <<EOF
 Package: scimtest-desktop

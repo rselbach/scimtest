@@ -90,6 +90,8 @@ main() {
   install -m 0644 "${project_root}/packaging/macos/AppIcon.png" \
     "${top_dir}/SOURCES/scimtest.png"
   install -m 0644 "${project_root}/LICENSE" "${top_dir}/SOURCES/LICENSE"
+  printf 'rpm\n' >"${top_dir}/SOURCES/package-kind"
+  chmod 0644 "${top_dir}/SOURCES/package-kind"
 
   cat >"${top_dir}/SPECS/scimtest-desktop.spec" <<EOF
 %global debug_package %{nil}
@@ -123,12 +125,15 @@ install -Dpm0644 "%{_sourcedir}/scimtest.png" \
   "%{buildroot}/usr/share/icons/hicolor/1024x1024/apps/scimtest.png"
 install -Dpm0644 "%{_sourcedir}/LICENSE" \
   "%{buildroot}/usr/share/licenses/scimtest-desktop/LICENSE"
+install -Dpm0644 "%{_sourcedir}/package-kind" \
+  "%{buildroot}/usr/share/scimtest-desktop/package-kind"
 
 %files
 %license /usr/share/licenses/scimtest-desktop/LICENSE
 /usr/bin/scimtest-desktop
 /usr/share/applications/com.rselbach.scimtest.desktop
 /usr/share/icons/hicolor/1024x1024/apps/scimtest.png
+/usr/share/scimtest-desktop/package-kind
 EOF
 
   rpmbuild -bb \

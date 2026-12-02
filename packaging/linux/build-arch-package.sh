@@ -30,6 +30,7 @@ main() {
   local icon_sha256
   local license_sha256
   local output_path="$2"
+  local package_kind_sha256
   local package_path
   local project_root
   local script_dir
@@ -89,11 +90,14 @@ main() {
   install -m 0644 "${project_root}/packaging/macos/AppIcon.png" \
     "${stage_dir}/scimtest.png"
   install -m 0644 "${project_root}/LICENSE" "${stage_dir}/LICENSE"
+  printf 'pkg.tar.zst\n' >"${stage_dir}/package-kind"
+  chmod 0644 "${stage_dir}/package-kind"
 
   binary_sha256="$(sha256sum "${stage_dir}/scimtest-desktop" | cut -d ' ' -f 1)"
   desktop_sha256="$(sha256sum "${stage_dir}/com.rselbach.scimtest.desktop" | cut -d ' ' -f 1)"
   icon_sha256="$(sha256sum "${stage_dir}/scimtest.png" | cut -d ' ' -f 1)"
   license_sha256="$(sha256sum "${stage_dir}/LICENSE" | cut -d ' ' -f 1)"
+  package_kind_sha256="$(sha256sum "${stage_dir}/package-kind" | cut -d ' ' -f 1)"
 
   cat >"${stage_dir}/PKGBUILD" <<EOF
 pkgname=scimtest-desktop
@@ -105,8 +109,20 @@ url='https://github.com/rselbach/scimtest'
 license=('Apache-2.0')
 depends=('ca-certificates' ${dependencies} 'xdg-utils')
 options=('!debug')
-source=('scimtest-desktop' 'com.rselbach.scimtest.desktop' 'scimtest.png' 'LICENSE')
-sha256sums=('${binary_sha256}' '${desktop_sha256}' '${icon_sha256}' '${license_sha256}')
+source=(
+  'scimtest-desktop'
+  'com.rselbach.scimtest.desktop'
+  'scimtest.png'
+  'LICENSE'
+  'package-kind'
+)
+sha256sums=(
+  '${binary_sha256}'
+  '${desktop_sha256}'
+  '${icon_sha256}'
+  '${license_sha256}'
+  '${package_kind_sha256}'
+)
 
 package() {
   install -Dpm0755 "\${srcdir}/scimtest-desktop" \
@@ -117,6 +133,8 @@ package() {
     "\${pkgdir}/usr/share/icons/hicolor/1024x1024/apps/scimtest.png"
   install -Dpm0644 "\${srcdir}/LICENSE" \
     "\${pkgdir}/usr/share/licenses/scimtest-desktop/LICENSE"
+  install -Dpm0644 "\${srcdir}/package-kind" \
+    "\${pkgdir}/usr/share/scimtest-desktop/package-kind"
 }
 EOF
 

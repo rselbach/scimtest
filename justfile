@@ -11,7 +11,7 @@ build:
 
 build-desktop-linux application_profile_id:
   SCIMTEST_APPLICATION_PROFILE_ID="{{application_profile_id}}" \
-    ./packaging/rust/build-desktop.sh bin/scimtest-desktop 0.0.0 deb
+    ./packaging/rust/build-desktop.sh bin/scimtest-desktop 0.0.0 linux
 
 test:
   cargo fmt --all -- --check
