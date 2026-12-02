@@ -149,6 +149,7 @@ impl Workspace {
             user_id: user.id,
             login_identifier: user.fields.email,
             refresh: self.oidc.refresh,
+            refresh_scope: String::new(),
             faults: fault(self.oidc.fault),
         };
         let store = self.store.clone();
