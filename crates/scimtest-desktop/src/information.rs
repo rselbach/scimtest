@@ -1,5 +1,5 @@
 use rune::{Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row};
-use rune_kit::{Button, Markdown};
+use rune_kit::{Button, Markdown, ScrollBar};
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -141,7 +141,8 @@ pub fn view(s: &Information, cx: &mut Cx<Information>) -> El {
                             })
                             .build(&ui.k),
                     ),
-                ),
+                )
+                .scroll_bar(&ui.k),
         )
         .child(rule(p))
         .child(

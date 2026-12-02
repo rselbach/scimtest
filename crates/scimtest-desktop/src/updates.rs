@@ -1,13 +1,17 @@
 use anyhow::{Context as _, Result, ensure};
-use rune::{El, Tx};
-use rune_kit::{Button, ButtonVariant};
+use rune::{El, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Placement, Popover};
 use scimtest_core::{
     Store,
     update::{self, Config, Snapshot, Status, Updater},
 };
 use std::path::Path;
 
-use crate::{theme::Ui, workspace::Workspace};
+use crate::{
+    icons,
+    theme::{SEMIBOLD, Ui},
+    workspace::{Workspace, view::rule},
+};
 
 pub fn new(state_file: &Path) -> Result<Updater> {
     #[cfg(target_os = "macos")]
@@ -90,6 +94,13 @@ impl Controller {
         self.updater.is_some()
     }
 
+    pub fn show_pill(&self) -> bool {
+        matches!(
+            self.snapshot.status,
+            Status::Ready | Status::Available | Status::Failed | Status::Restarting
+        )
+    }
+
     pub fn menu_label(&self) -> String {
         if self.busy {
             return "Checking for Updates…".into();
@@ -101,27 +112,250 @@ impl Controller {
         }
     }
 
-    pub fn button(&self, ui: &Ui) -> El {
-        let label = match self.snapshot.status {
-            Status::Ready => "Update ready",
-            Status::Available => "Update available",
-            Status::Failed => "Update failed",
-            Status::Restarting => "Restarting…",
-            Status::Idle => "Check for updates",
+    /// Topbar update pill + anchored release-notes popover (`update_control.html`).
+    pub fn control(
+        &self,
+        open: bool,
+        busy: bool,
+        sync_running: bool,
+        app_icon: Option<&rune::Image>,
+        ui: &Ui,
+        layer: &mut Vec<El>,
+    ) -> El {
+        let p = ui.p;
+        let k = &ui.k;
+        let snapshot = &self.snapshot;
+        let (pill_label, pill_bg, pill_fg) = match snapshot.status {
+            Status::Ready => ("Update ready", p.selected, p.accent),
+            Status::Available => ("Update available", p.selected, p.accent),
+            Status::Failed => ("Update failed", p.warn_soft, p.warn),
+            Status::Restarting => ("Restarting…", p.selected, p.accent),
+            Status::Idle => ("Check for updates", p.fill_subtle, p.muted),
         };
-        Button::new(label)
-            .variant(ButtonVariant::Ghost)
-            .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
-                if s.updates.snapshot.status == Status::Available {
-                    if let Err(error) = tx.open_url(&s.updates.snapshot.download_url) {
-                        eprintln!("Open update download: {error}");
-                    }
-                } else {
-                    s.update_action();
-                }
-            })
-            .build(&ui.k)
+        let pill = row()
             .key("desktop-update")
+            .role("button")
+            .label(pill_label)
+            .focusable(true)
+            .expanded(open)
+            .h(26.0)
+            .pl(8.0)
+            .pr(10.0)
+            .gap(5.0)
+            .center_y()
+            .radius(13.0)
+            .fill(pill_bg)
+            .hover(p.fill_subtle)
+            .cursor(rune::Cursor::Pointer)
+            .child(icon(&icons::UPDATE_ARROW, 15.0).color(pill_fg))
+            .child(
+                text(pill_label)
+                    .font(ui.font(12.0, SEMIBOLD))
+                    .color(pill_fg)
+                    .a11y_hidden(),
+            )
+            .on_press(|s: &mut Workspace| {
+                s.update_popover_open = !s.update_popover_open;
+                s.open_menu = None;
+            });
+
+        let title = match snapshot.status {
+            Status::Ready => format!("scimtest {} is ready", snapshot.version),
+            Status::Available => format!("scimtest {} is available", snapshot.version),
+            Status::Restarting => format!("Restarting into scimtest {}…", snapshot.version),
+            _ => format!("scimtest {} couldn't be installed", snapshot.version),
+        };
+        let mut logo = el()
+            .key("update-popover-icon")
+            .size(36.0, 36.0)
+            .radius(8.0)
+            .a11y_hidden();
+        if let Some(image) = app_icon {
+            logo = logo.pixels(image.pixels());
+        }
+        let mut body = col().key("update-popover-body").w(292.0).gap(12.0).child(
+            row().w_full().gap(10.0).center_y().child(logo).child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(title)
+                            .font(ui.font(13.5, SEMIBOLD))
+                            .color(p.strong)
+                            .wrap(),
+                    )
+                    .child(
+                        text(format!("You have {}", snapshot.current_version))
+                            .font(ui.font(12.0, 400.0))
+                            .color(p.muted),
+                    ),
+            ),
+        );
+
+        if !snapshot.highlights.is_empty() || !snapshot.notes_url.is_empty() {
+            let mut notes = col().w_full().gap(6.0);
+            if !snapshot.highlights.is_empty() {
+                notes = notes.child(
+                    text("WHAT'S NEW")
+                        .font(ui.font(11.0, SEMIBOLD))
+                        .color(p.muted),
+                );
+                for item in &snapshot.highlights {
+                    notes = notes.child(
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .items_start()
+                            .child(text("•").font(ui.font(12.5, 400.0)).color(p.muted))
+                            .child(
+                                text(item.clone())
+                                    .font(ui.font(12.5, 400.0))
+                                    .color(p.text)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .wrap(),
+                            ),
+                    );
+                }
+            }
+            if !snapshot.notes_url.is_empty() {
+                let notes_url = snapshot.notes_url.clone();
+                notes = notes.child(
+                    row().child(
+                        Button::new("Full release notes")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                                s.update_popover_open = false;
+                                if let Err(error) = tx.open_url(&notes_url) {
+                                    eprintln!("Open release notes: {error}");
+                                }
+                            })
+                            .build(k)
+                            .key("update-release-notes"),
+                    ),
+                );
+            }
+            body = body.child(rule(p)).child(notes);
+        }
+
+        let callout = if snapshot.status == Status::Failed && !snapshot.failure.is_empty() {
+            Some((snapshot.failure.clone(), true))
+        } else if snapshot.status == Status::Ready && sync_running {
+            Some((
+                "Finish or cancel the active SCIM sync before restarting.".into(),
+                true,
+            ))
+        } else {
+            None
+        };
+        if let Some((message, warning)) = callout {
+            body = body.child(
+                el().w_full()
+                    .px(10.0)
+                    .py(8.0)
+                    .radius(7.0)
+                    .fill(if warning { p.warn_soft } else { p.soft })
+                    .child(
+                        text(message)
+                            .font(ui.font(12.0, 400.0))
+                            .color(if warning { p.warn } else { p.muted })
+                            .w_full()
+                            .wrap(),
+                    ),
+            );
+        }
+
+        let mut actions = row().w_full().justify_end().gap(6.0).child(
+            Button::new("Later")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut Workspace| s.update_popover_open = false)
+                .build(k)
+                .key("update-later"),
+        );
+        match snapshot.status {
+            Status::Ready => {
+                actions = actions.child(
+                    Button::new("Restart to Update")
+                        .variant(ButtonVariant::Contrast)
+                        .disabled(busy || self.busy || sync_running)
+                        .on_press(|s: &mut Workspace| {
+                            s.update_popover_open = false;
+                            s.update_action();
+                        })
+                        .build(k)
+                        .key("update-restart"),
+                );
+            }
+            Status::Available => {
+                if !snapshot.download_url.is_empty() {
+                    let url = snapshot.download_url.clone();
+                    actions = actions.child(
+                        Button::new("Download")
+                            .variant(ButtonVariant::Contrast)
+                            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                                s.update_popover_open = false;
+                                if let Err(error) = tx.open_url(&url) {
+                                    eprintln!("Open update download: {error}");
+                                }
+                            })
+                            .build(k)
+                            .key("update-download"),
+                    );
+                }
+            }
+            Status::Failed => {
+                if !snapshot.download_url.is_empty() {
+                    let url = snapshot.download_url.clone();
+                    actions = actions.child(
+                        Button::new("Download")
+                            .variant(ButtonVariant::Outline)
+                            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                                s.update_popover_open = false;
+                                if let Err(error) = tx.open_url(&url) {
+                                    eprintln!("Open update download: {error}");
+                                }
+                            })
+                            .build(k)
+                            .key("update-download"),
+                    );
+                }
+                actions = actions.child(
+                    Button::new("Try Again")
+                        .variant(ButtonVariant::Contrast)
+                        .disabled(busy || self.busy)
+                        .on_press(|s: &mut Workspace| {
+                            s.update_popover_open = false;
+                            s.update_action();
+                        })
+                        .build(k)
+                        .key("update-retry"),
+                );
+            }
+            Status::Restarting | Status::Idle => {}
+        }
+        body = body.child(actions);
+
+        if snapshot.status == Status::Ready {
+            body = body.child(
+                row().w_full().justify_end().child(
+                    text("Not now? It installs the next time you quit.")
+                        .font(ui.font(11.5, 400.0))
+                        .color(p.muted_2),
+                ),
+            );
+        }
+
+        Popover::new("update-popover")
+            .trigger(pill)
+            .open(open)
+            .placement(Placement::BottomEnd)
+            .padding(14.0)
+            .gutter(8.0)
+            .label("Software update")
+            .on_close(|s: &mut Workspace| s.update_popover_open = false)
+            .child(body)
+            .build(k, layer)
     }
 }
 
