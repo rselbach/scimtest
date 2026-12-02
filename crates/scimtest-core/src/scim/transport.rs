@@ -69,7 +69,7 @@ impl Client {
         if let Err(error) = &result {
             trace.err = error.to_string();
         }
-        self.traces.push(trace);
+        self.append_trace(trace);
         result
     }
     async fn perform(
@@ -174,7 +174,12 @@ impl Client {
     ) -> Result<Vec<Value>> {
         let mut resources = Vec::new();
         let mut start = 1u64;
-        loop {
+        for page_index in 0.. {
+            if page_index >= MAX_SCIM_LIST_PAGES {
+                return Err(Failure::new(format!(
+                    "SCIM {collection} pagination exceeded {MAX_SCIM_LIST_PAGES} pages"
+                )));
+            }
             let path = format!("{collection}?startIndex={start}&count=100");
             let page = self
                 .request(
@@ -191,7 +196,19 @@ impl Client {
                 )
                 .await?;
             self.validate(validation::list(&page, resource_type))?;
+            if page["totalResults"].as_i64().is_some_and(|value| value < 0)
+                || page["itemsPerPage"].as_i64().is_some_and(|value| value < 0)
+            {
+                return Err(Failure::new(format!(
+                    "SCIM {collection} pagination returned negative counts"
+                )));
+            }
             let items = page["Resources"].as_array().cloned().unwrap_or_default();
+            if resources.len() + items.len() > MAX_SCIM_LIST_RESOURCES {
+                return Err(Failure::new(format!(
+                    "SCIM {collection} pagination exceeded {MAX_SCIM_LIST_RESOURCES} resources"
+                )));
+            }
             let length = items.len() as u64;
             resources.extend(items);
             if length == 0 {
@@ -219,6 +236,7 @@ impl Client {
             }
             start = next;
         }
+        unreachable!()
     }
     pub async fn find(
         &mut self,
@@ -254,16 +272,21 @@ impl Client {
                 let resources = self
                     .list(collection, &target.resource_type, "adopt")
                     .await?;
-                serde_json::json!({"Resources":resources.into_iter().filter(|value| string(value,"externalId") == id).collect::<Vec<_>>()})
+                serde_json::json!({
+                    "Resources": resources
+                        .into_iter()
+                        .filter(|value| value["externalId"].as_str().unwrap_or_default() == id)
+                        .collect::<Vec<_>>()
+                })
             }
             Err(error) => return Err(error),
         };
         let items = page["Resources"].as_array().cloned().unwrap_or_default();
-        let error = if page["totalResults"].as_u64().unwrap_or_default() > 1 || items.len() > 1 {
+        let error = if page["totalResults"].as_i64().unwrap_or_default() > 1 || items.len() > 1 {
             Some(Failure::new(format!(
                 "SCIM filter for externalId {id:?} returned multiple resources"
             )))
-        } else if page["totalResults"].as_u64().unwrap_or_default() > 0 && items.is_empty() {
+        } else if page["totalResults"].as_i64().unwrap_or_default() > 0 && items.is_empty() {
             Some(Failure::new(format!(
                 "SCIM filter for externalId {id:?} reported a match without returning it"
             )))
@@ -272,9 +295,12 @@ impl Client {
                 Some(Failure::new(format!(
                     "SCIM filter for externalId {id:?} returned another externalId"
                 )))
-            } else if string(resource, "id").is_empty() {
+            } else if let Err(err) =
+                validate_scim_remote_id(resource["id"].as_str().unwrap_or_default())
+            {
                 Some(Failure::new(format!(
-                    "SCIM resource matched by externalId {id:?} is missing id"
+                    "SCIM {} matched by externalId {id:?} has invalid id: {err}",
+                    target.resource_type
                 )))
             } else {
                 None
@@ -296,6 +322,7 @@ fn cancelled() -> Failure {
     }
 }
 fn retry_delay(value: &str, now: DateTime<Utc>) -> Option<Duration> {
+    let value = value.trim();
     if let Ok(seconds) = value.parse::<i64>() {
         return Some(Duration::from_secs(seconds.max(0) as u64));
     }
@@ -303,6 +330,10 @@ fn retry_delay(value: &str, now: DateTime<Utc>) -> Option<Duration> {
     Some(time.duration_since(now.into()).unwrap_or_default())
 }
 pub fn human_retry_after(value: &str, now: DateTime<Utc>) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        return String::new();
+    }
     if value == "now" || value.starts_with("in ") || value.starts_with("after ") {
         return value.into();
     }
@@ -312,7 +343,9 @@ pub fn human_retry_after(value: &str, now: DateTime<Utc>) -> String {
     let Some(delay) = delay else {
         return format!("after {value}");
     };
-    let seconds = delay.as_secs_f64().ceil() as u64;
+    let seconds = delay
+        .as_secs()
+        .saturating_add(u64::from(delay.subsec_nanos() > 0));
     if seconds == 0 {
         return "now".into();
     }

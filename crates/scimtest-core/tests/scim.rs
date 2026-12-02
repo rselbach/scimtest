@@ -625,7 +625,7 @@ async fn import_preview_preserves_custom_values_and_rejects_stale_results() {
     );
     assert!(troy.fields.manager_id.is_empty());
     assert!(!troy.dirty);
-    assert!(users.iter().find(|user| user.id == f.abed).unwrap().deleted);
+    assert!(!users.iter().any(|user| user.id == f.abed));
     assert_eq!(directory.groups[0].fields.member_ids, vec![f.troy.clone()]);
     assert!(
         std::fs::read_dir(f._temporary.path().join("backups"))
@@ -907,4 +907,75 @@ async fn malformed_remote_attributes_fail_without_overwriting_the_directory() {
             .iter()
             .any(|trace| trace.err.contains("active must be a boolean"))
     );
+}
+
+#[tokio::test]
+async fn explicit_plan_covers_forget_operations_and_settles_after_sync() {
+    let server = Server::new().await;
+    let f = Fixture::new(&server.url, "generic");
+    let chang = f
+        .store
+        .create_user(
+            &f.id,
+            UserInput {
+                given_name: "Ben".into(),
+                family_name: "Chang".into(),
+                email: "chang@greendale.edu".into(),
+                username: "chang".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let glee = f
+        .store
+        .create_group(
+            &f.id,
+            GroupInput {
+                display_name: "Greendale Glee Club".into(),
+                member_ids: vec![],
+            },
+        )
+        .unwrap();
+    f.store.delete_user(&f.id, &chang.id).unwrap();
+    f.store.delete_group(&f.id, &glee.id).unwrap();
+
+    let directory = f.store.directory(&f.id).unwrap();
+    let plan = scimtest_core::scim::plan(&directory);
+    let ops: Vec<_> = plan
+        .iter()
+        .map(|entry| format!("{} {}", entry.resource_type, entry.operation))
+        .collect();
+    assert_eq!(
+        ops,
+        vec![
+            "user create",
+            "user create",
+            "user forget",
+            "group create",
+            "group forget",
+        ]
+    );
+    let projected_chang = directory
+        .projected_users()
+        .into_iter()
+        .find(|u| u.id == chang.id)
+        .unwrap();
+    let projected_glee = directory
+        .projected_groups()
+        .into_iter()
+        .find(|g| g.id == glee.id)
+        .unwrap();
+    assert_eq!(projected_chang.sync_status(), "pending delete");
+    assert_eq!(projected_glee.sync_status(), "pending delete");
+
+    let job = f.run(Mode::Sync).await;
+    assert!(job.success, "{}", job.message);
+    let after = f.store.directory(&f.id).unwrap();
+    assert!(scimtest_core::scim::plan(&after).is_empty());
+    for user in after.projected_users() {
+        assert_eq!(user.sync_status(), "synced");
+    }
+    for group in after.projected_groups() {
+        assert_eq!(group.sync_status(), "synced");
+    }
 }

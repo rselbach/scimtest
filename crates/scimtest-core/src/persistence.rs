@@ -40,6 +40,26 @@ pub(crate) fn initialize(connection: &mut Connection, path: &Path) -> Result<(),
     }
 }
 
+pub(crate) fn sync_dir(directory: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    {
+        let target = if directory.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            directory
+        };
+        let file = fs::File::open(target)?;
+        if let Err(error) = file.sync_all()
+            && !matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EROFS))
+        {
+            return Err(error.into());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
+}
+
 pub(crate) fn safety_copy(
     connection: &Connection,
     path: &Path,
@@ -50,9 +70,12 @@ pub(crate) fn safety_copy(
     builder.recursive(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         builder.mode(0o700);
+        builder.create(&directory)?;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
     }
+    #[cfg(not(unix))]
     builder.create(&directory)?;
     let copy = directory.join(format!("{prefix}-{}.db", uuid::Uuid::new_v4().simple()));
     let mut options = fs::OpenOptions::new();
@@ -64,6 +87,12 @@ pub(crate) fn safety_copy(
     }
     options.open(&copy)?;
     connection.execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()])?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o600))?;
+    }
+    sync_dir(&directory)?;
     Ok(copy)
 }
 
@@ -217,6 +246,18 @@ fn models<T: DeserializeOwned>(
         .query_map([id], json_row)?
         .map(|row| Ok(serde_json::from_value(row?)?))
         .collect()
+}
+
+pub(crate) fn load_other_apps(
+    connection: &Connection,
+    exclude_id: &str,
+) -> Result<Vec<Environment>, Error> {
+    let mut apps =
+        models::<Environment>(connection, "SELECT * FROM apps WHERE id != ?1", exclude_id)?;
+    for app in &mut apps {
+        app.settings.normalize_loaded(&app.slug);
+    }
+    Ok(apps)
 }
 
 pub(crate) fn load_directory(connection: &Connection, id: &str) -> Result<Directory, Error> {
@@ -400,6 +441,12 @@ fn upsert(
 pub(crate) fn save_directory(connection: &Connection, directory: &Directory) -> Result<(), Error> {
     let environment = &directory.environment;
     let id = &environment.id;
+    if id != "env_default" && environment.slug == "default" {
+        connection.execute(
+            "UPDATE environments SET slug = '__directory__' WHERE id = 'env_default' AND slug = 'default'",
+            [],
+        )?;
+    }
     connection.execute("INSERT INTO environments(id, name, slug) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET name = excluded.name, slug = excluded.slug", params![id, environment.name, environment.slug])?;
     let Value::Object(mut row) = serde_json::to_value(environment)? else {
         return Err(Error::Validation(

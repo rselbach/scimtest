@@ -92,24 +92,29 @@ impl Store {
     }
 
     pub fn snapshot(&self) -> Result<Vec<Directory>, Error> {
-        let connection = self.connection()?;
-        let mut statement = connection.prepare("SELECT id FROM apps ORDER BY rowid")?;
-        let ids = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let ids = {
+            let mut statement = transaction.prepare("SELECT id FROM apps ORDER BY rowid")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
         ids.iter()
-            .map(|id| load_directory(&connection, id))
+            .map(|id| load_directory(&transaction, id))
             .collect()
     }
 
     pub fn directory(&self, id: &str) -> Result<Directory, Error> {
-        let connection = self.connection()?;
-        load_directory(&connection, id)
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        load_directory(&transaction, id)
     }
 
     pub fn directory_by_slug(&self, slug: &str) -> Result<Directory, Error> {
-        let connection = self.connection()?;
-        let id = connection
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let id = transaction
             .query_row("SELECT id FROM apps WHERE slug = ?1", [slug], |row| {
                 row.get::<_, String>(0)
             })
@@ -117,7 +122,7 @@ impl Store {
                 rusqlite::Error::QueryReturnedNoRows => Error::NotFound("environment"),
                 other => other.into(),
             })?;
-        load_directory(&connection, &id)
+        load_directory(&transaction, &id)
     }
 
     pub fn create_environment(&self, input: EnvironmentInput) -> Result<Environment, Error> {

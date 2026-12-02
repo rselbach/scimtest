@@ -106,13 +106,12 @@ impl Client {
             )
             .await?;
         self.validate(validation::resource(&response, "user"))?;
-        let id = string(&response, "id");
-        if id.is_empty() {
-            let error = Failure::new("SCIM create response missing id");
+        let id = validate_scim_remote_id(string(&response, "id")).map_err(|err| {
+            let error = Failure::new(format!("SCIM create response invalid id: {err}"));
             self.trace_error(&error);
-            return Err(error);
-        }
-        Ok((id.into(), false))
+            error
+        })?;
+        Ok((id, false))
     }
     pub async fn update_user(
         &mut self,
@@ -121,11 +120,17 @@ impl Client {
         enterprise: bool,
     ) -> Result<()> {
         let remote = if self.settings.persona == "entra" {
-            Some(
-                self.find("/Users", &user.id, user_target(user, "adopt"))
-                    .await?
-                    .ok_or_else(|| missing_match("user", &user.id))?,
-            )
+            match self
+                .find("/Users", &user.id, user_target(user, "adopt"))
+                .await?
+            {
+                Some(remote) => Some(remote),
+                None => {
+                    let error = missing_match("user", &user.id);
+                    self.trace_error(&error);
+                    return Err(error);
+                }
+            }
         } else {
             None
         };
@@ -144,6 +149,7 @@ impl Client {
         id: &str,
         remote: Option<&Value>,
     ) -> Result<()> {
+        let path = scim_resource_path("/Users", id)?;
         let mut resource = user_resource(user, users, enterprise);
         let (method, body) = if let Some(remote) =
             remote.filter(|_| self.settings.persona == "entra")
@@ -163,12 +169,12 @@ impl Client {
                 json!({"schemas":[PATCH_SCHEMA],"Operations":[{"op":"replace","value":resource}]}),
             )
         } else {
-            resource["id"] = json!(id);
+            resource["id"] = json!(id.trim());
             (Method::PUT, resource)
         };
         self.request(
             method,
-            &resource_path("/Users", id),
+            &path,
             Some(body),
             false,
             user_target(user, "update"),
@@ -197,21 +203,26 @@ impl Client {
             )
             .await?;
         self.validate(validation::resource(&response, "group"))?;
-        let id = string(&response, "id");
-        if id.is_empty() {
-            let error = Failure::new("SCIM create group response missing id");
+        let id = validate_scim_remote_id(string(&response, "id")).map_err(|err| {
+            let error = Failure::new(format!("SCIM create group response invalid id: {err}"));
             self.trace_error(&error);
-            return Err(error);
-        }
-        Ok((id.into(), false))
+            error
+        })?;
+        Ok((id, false))
     }
     pub async fn update_group(&mut self, group: &Group, users: &[User]) -> Result<()> {
         let remote = if self.settings.persona == "entra" {
-            Some(
-                self.find("/Groups", &group.id, group_target(group, "adopt"))
-                    .await?
-                    .ok_or_else(|| missing_match("group", &group.id))?,
-            )
+            match self
+                .find("/Groups", &group.id, group_target(group, "adopt"))
+                .await?
+            {
+                Some(remote) => Some(remote),
+                None => {
+                    let error = missing_match("group", &group.id);
+                    self.trace_error(&error);
+                    return Err(error);
+                }
+            }
         } else {
             None
         };
@@ -229,6 +240,7 @@ impl Client {
         id: &str,
         remote: Option<&Value>,
     ) -> Result<()> {
+        let path = scim_resource_path("/Groups", id)?;
         let (method, body) = if let Some(remote) =
             remote.filter(|_| self.settings.persona == "entra")
         {
@@ -247,12 +259,12 @@ impl Client {
                 json!({"schemas":[PATCH_SCHEMA],"Operations":[{"op":"replace","value":resource}]}),
             )
         } else {
-            resource["id"] = json!(id);
+            resource["id"] = json!(id.trim());
             (Method::PUT, resource)
         };
         self.request(
             method,
-            &resource_path("/Groups", id),
+            &path,
             Some(body),
             false,
             group_target(group, "update"),
@@ -261,9 +273,10 @@ impl Client {
         Ok(())
     }
     pub async fn delete_user(&mut self, user: &User) -> Result<()> {
+        let path = scim_resource_path("/Users", &user.remote_id)?;
         self.request(
             Method::DELETE,
-            &resource_path("/Users", &user.remote_id),
+            &path,
             None,
             false,
             user_target(user, "delete"),
@@ -272,9 +285,10 @@ impl Client {
         Ok(())
     }
     pub async fn delete_group(&mut self, group: &Group) -> Result<()> {
+        let path = scim_resource_path("/Groups", &group.remote_id)?;
         self.request(
             Method::DELETE,
-            &resource_path("/Groups", &group.remote_id),
+            &path,
             None,
             false,
             group_target(group, "delete"),
@@ -283,27 +297,17 @@ impl Client {
         Ok(())
     }
     pub async fn get_user(&mut self, user: &User) -> Result<Value> {
+        let path = scim_resource_path("/Users", &user.remote_id)?;
         let value = self
-            .request(
-                Method::GET,
-                &resource_path("/Users", &user.remote_id),
-                None,
-                true,
-                user_target(user, "check"),
-            )
+            .request(Method::GET, &path, None, true, user_target(user, "check"))
             .await?;
         self.validate(validation::resource(&value, "user"))?;
         Ok(value)
     }
     pub async fn get_group(&mut self, group: &Group) -> Result<Value> {
+        let path = scim_resource_path("/Groups", &group.remote_id)?;
         let value = self
-            .request(
-                Method::GET,
-                &resource_path("/Groups", &group.remote_id),
-                None,
-                true,
-                group_target(group, "check"),
-            )
+            .request(Method::GET, &path, None, true, group_target(group, "check"))
             .await?;
         self.validate(validation::resource(&value, "group"))?;
         Ok(value)

@@ -176,7 +176,33 @@ pub struct Directory {
     pub group_operations: BTreeMap<String, Vec<OperationLog>>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncOperation {
+    Create,
+    Update,
+    Delete,
+    Forget,
+}
+
+impl SyncOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Update => "update",
+            Self::Delete => "delete",
+            Self::Forget => "forget",
+        }
+    }
+
+    pub fn progress_operation(self) -> &'static str {
+        match self {
+            Self::Forget => "delete",
+            other => other.as_str(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct ResourceSyncState {
     #[serde(rename = "RemoteID")]
@@ -184,6 +210,107 @@ pub struct ResourceSyncState {
     pub dirty: bool,
     pub deleted: bool,
     pub last_error: String,
+}
+
+impl ResourceSyncState {
+    /// Chooses the sync action for a resource; dirty admission belongs to the caller.
+    pub fn operation(&self) -> SyncOperation {
+        match (self.deleted, self.remote_id.is_empty()) {
+            (true, true) => SyncOperation::Forget,
+            (true, false) => SyncOperation::Delete,
+            (false, true) => SyncOperation::Create,
+            (false, false) => SyncOperation::Update,
+        }
+    }
+
+    pub fn status(&self) -> String {
+        if self.deleted && self.dirty {
+            "pending delete".into()
+        } else if self.deleted {
+            "deleted".into()
+        } else if !self.last_error.is_empty() {
+            "sync error".into()
+        } else if !self.dirty {
+            "synced".into()
+        } else {
+            format!("pending {}", self.operation().as_str())
+        }
+    }
+
+    pub fn pending(&self, deleted: bool) -> Self {
+        Self {
+            remote_id: self.remote_id.clone(),
+            dirty: true,
+            deleted,
+            last_error: String::new(),
+        }
+    }
+
+    pub fn succeeded(&self, remote_id: impl Into<String>) -> Self {
+        Self {
+            remote_id: remote_id.into(),
+            dirty: false,
+            deleted: self.deleted,
+            last_error: String::new(),
+        }
+    }
+
+    pub fn failed(&self, err: impl std::fmt::Display) -> Self {
+        Self {
+            remote_id: self.remote_id.clone(),
+            dirty: true,
+            deleted: self.deleted,
+            last_error: err.to_string(),
+        }
+    }
+
+    pub fn deletion_settled(&self) -> bool {
+        self.deleted && !self.dirty && self.remote_id.is_empty()
+    }
+}
+
+impl User {
+    pub fn sync_state(&self) -> ResourceSyncState {
+        ResourceSyncState {
+            remote_id: self.remote_id.clone(),
+            dirty: self.dirty,
+            deleted: self.deleted,
+            last_error: self.last_error.clone(),
+        }
+    }
+
+    pub fn set_sync_state(&mut self, state: ResourceSyncState) {
+        self.remote_id = state.remote_id;
+        self.dirty = state.dirty;
+        self.deleted = state.deleted;
+        self.last_error = state.last_error;
+    }
+
+    pub fn sync_status(&self) -> String {
+        self.sync_state().status()
+    }
+}
+
+impl Group {
+    pub fn sync_state(&self) -> ResourceSyncState {
+        ResourceSyncState {
+            remote_id: self.remote_id.clone(),
+            dirty: self.dirty,
+            deleted: self.deleted,
+            last_error: self.last_error.clone(),
+        }
+    }
+
+    pub fn set_sync_state(&mut self, state: ResourceSyncState) {
+        self.remote_id = state.remote_id;
+        self.dirty = state.dirty;
+        self.deleted = state.deleted;
+        self.last_error = state.last_error;
+    }
+
+    pub fn sync_status(&self) -> String {
+        self.sync_state().status()
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -213,16 +340,14 @@ impl Directory {
             .cloned()
             .map(|mut user| {
                 if self.environment.settings.scim_enabled {
-                    if let Some(sync) = self.user_sync.get(&user.id) {
-                        user.remote_id = sync.remote_id.clone();
-                        user.dirty = sync.dirty;
-                        user.deleted |= sync.deleted;
-                        user.last_error = sync.last_error.clone();
-                    } else {
-                        user.remote_id.clear();
-                        user.dirty = true;
-                        user.last_error.clear();
-                    }
+                    let mut sync = self.user_sync.get(&user.id).cloned().unwrap_or_else(|| {
+                        ResourceSyncState {
+                            dirty: true,
+                            ..Default::default()
+                        }
+                    });
+                    sync.deleted |= user.deleted;
+                    user.set_sync_state(sync);
                 }
                 user
             })
@@ -241,16 +366,14 @@ impl Directory {
             .cloned()
             .map(|mut group| {
                 if self.environment.settings.scim_enabled {
-                    if let Some(sync) = self.group_sync.get(&group.id) {
-                        group.remote_id = sync.remote_id.clone();
-                        group.dirty = sync.dirty;
-                        group.deleted |= sync.deleted;
-                        group.last_error = sync.last_error.clone();
-                    } else {
-                        group.remote_id.clear();
-                        group.dirty = true;
-                        group.last_error.clear();
-                    }
+                    let mut sync = self.group_sync.get(&group.id).cloned().unwrap_or_else(|| {
+                        ResourceSyncState {
+                            dirty: true,
+                            ..Default::default()
+                        }
+                    });
+                    sync.deleted |= group.deleted;
+                    group.set_sync_state(sync);
                     group.fields.member_ids.retain(|id| !deleted.contains(id));
                 }
                 group

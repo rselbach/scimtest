@@ -66,6 +66,11 @@ impl Client {
                 remote,
             ])
             .to_owned();
+            let remote = validate_scim_remote_id(remote).map_err(|err| {
+                Failure::new(format!(
+                    "imported SCIM user {username:?} has invalid id: {err}"
+                ))
+            })?;
             let email = non_empty(&[entra::email(resource), &username]).to_owned();
             let fallback = non_empty(&[string(resource, "displayName"), &username]);
             let parts = fallback.split_whitespace().collect::<Vec<_>>();
@@ -96,13 +101,11 @@ impl Client {
                     .unwrap_or_default(),
                 ..Default::default()
             };
-            if !remote.is_empty() {
-                remote_ids.insert(remote.to_owned(), id.clone());
-            }
+            remote_ids.insert(remote.clone(), id.clone());
             users.push(User {
                 id,
                 fields,
-                remote_id: remote.into(),
+                remote_id: remote,
                 ..Default::default()
             });
         }
@@ -135,6 +138,12 @@ impl Client {
                     "SCIM /Groups returned more than one group with externalId {id:?}"
                 )));
             }
+            let display_name = string(&resource, "displayName");
+            let remote = validate_scim_remote_id(remote).map_err(|err| {
+                Failure::new(format!(
+                    "imported SCIM group {display_name:?} has invalid id: {err}"
+                ))
+            })?;
             let mut members = Vec::new();
             if let Some(items) = resource["members"].as_array() {
                 for member in items {
@@ -148,10 +157,10 @@ impl Client {
             groups.push(Group {
                 id,
                 fields: GroupInput {
-                    display_name: string(&resource, "displayName").into(),
+                    display_name: display_name.into(),
                     member_ids: members,
                 },
-                remote_id: remote.into(),
+                remote_id: remote,
                 ..Default::default()
             });
         }
@@ -280,40 +289,36 @@ impl crate::Store {
                 if users.contains(previous.id.as_str()) {
                     continue;
                 }
-                if previous.deleted {
-                    directory.user_sync.insert(
-                        previous.id.clone(),
-                        ResourceSyncState {
-                            deleted: true,
-                            ..Default::default()
-                        },
-                    );
-                }
+                directory.user_sync.insert(
+                    previous.id.clone(),
+                    ResourceSyncState {
+                        deleted: true,
+                        ..Default::default()
+                    },
+                );
                 let mut tombstone = previous.clone();
-                tombstone.deleted = true;
-                tombstone.dirty = false;
-                tombstone.remote_id.clear();
-                tombstone.last_error.clear();
+                tombstone.set_sync_state(ResourceSyncState {
+                    deleted: true,
+                    ..Default::default()
+                });
                 imported_users.push(tombstone);
             }
             for previous in &directory.groups {
                 if groups.contains(previous.id.as_str()) {
                     continue;
                 }
-                if previous.deleted {
-                    directory.group_sync.insert(
-                        previous.id.clone(),
-                        ResourceSyncState {
-                            deleted: true,
-                            ..Default::default()
-                        },
-                    );
-                }
+                directory.group_sync.insert(
+                    previous.id.clone(),
+                    ResourceSyncState {
+                        deleted: true,
+                        ..Default::default()
+                    },
+                );
                 let mut tombstone = previous.clone();
-                tombstone.deleted = true;
-                tombstone.dirty = false;
-                tombstone.remote_id.clear();
-                tombstone.last_error.clear();
+                tombstone.set_sync_state(ResourceSyncState {
+                    deleted: true,
+                    ..Default::default()
+                });
                 imported_groups.push(tombstone);
             }
             for user in &preview.users {

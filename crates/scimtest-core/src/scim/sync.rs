@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{Group, User};
+use crate::model::{Group, SyncOperation, User};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
@@ -38,6 +38,7 @@ pub struct SyncResult {
     pub traces: Vec<Trace>,
     pub users_count: Counts,
     pub groups_count: Counts,
+    pub group_followups: HashSet<String>,
     pub stopped: Option<Failure>,
 }
 impl SyncResult {
@@ -159,15 +160,13 @@ impl Client {
                 continue;
             }
             user.last_error.clear();
-            let mut operation = if user.deleted {
-                "delete"
-            } else if user.remote_id.is_empty() {
-                "create"
-            } else if matches!(mode, Mode::Reconcile) {
-                "check"
-            } else {
-                "update"
-            };
+            let action = user.sync_state().operation();
+            let mut operation =
+                if matches!(mode, Mode::Reconcile) && action == SyncOperation::Update {
+                    "check"
+                } else {
+                    action.progress_operation()
+                };
             let mut target = resources::user_target(&user, operation);
             reporter.emit(target.clone(), "running", "In progress", "");
             let needs_manager = enterprise
@@ -187,7 +186,12 @@ impl Client {
                 .await;
             match result {
                 Ok(outcome) => {
-                    user.dirty = false;
+                    let remote_id = if user.deleted {
+                        String::new()
+                    } else {
+                        user.remote_id.clone()
+                    };
+                    user.set_sync_state(user.sync_state().succeeded(remote_id));
                     let status = outcome.count(&mut users_count);
                     if matches!(outcome, Outcome::Created | Outcome::Adopted) {
                         operation = "create";
@@ -196,7 +200,6 @@ impl Client {
                     }
                     target.operation = operation.into();
                     if user.deleted {
-                        user.remote_id.clear();
                         settled.insert(user.id.clone());
                         for group in &mut groups {
                             if group
@@ -220,8 +223,7 @@ impl Client {
                     reporter.done(target, status, None);
                 }
                 Err(error) => {
-                    user.last_error = error.to_string();
-                    user.dirty = true;
+                    user.set_sync_state(user.sync_state().failed(&error));
                     users_count.failed += 1;
                     reporter.done(target, "Failed", Some(&error));
                     if error.stops_sync() {
@@ -263,8 +265,8 @@ impl Client {
                     reporter.done(target, "Updated", None);
                 }
                 Err(error) => {
-                    users[index].dirty = true;
-                    users[index].last_error = error.to_string();
+                    let failed = users[index].sync_state().failed(&error);
+                    users[index].set_sync_state(failed);
                     users_count.failed += 1;
                     reporter.done(target, "Failed", Some(&error));
                     if error.stops_sync() {
@@ -283,15 +285,13 @@ impl Client {
                     continue;
                 }
                 group.last_error.clear();
-                let operation = if group.deleted {
-                    "delete"
-                } else if group.remote_id.is_empty() {
-                    "create"
-                } else if matches!(mode, Mode::Reconcile) {
-                    "check"
-                } else {
-                    "update"
-                };
+                let action = group.sync_state().operation();
+                let operation =
+                    if matches!(mode, Mode::Reconcile) && action == SyncOperation::Update {
+                        "check"
+                    } else {
+                        action.progress_operation()
+                    };
                 let mut target = resources::group_target(group, operation);
                 reporter.emit(target.clone(), "running", "In progress", "");
                 match self
@@ -299,7 +299,12 @@ impl Client {
                     .await
                 {
                     Ok(outcome) => {
-                        group.dirty = false;
+                        let remote_id = if group.deleted {
+                            String::new()
+                        } else {
+                            group.remote_id.clone()
+                        };
+                        group.set_sync_state(group.sync_state().succeeded(remote_id));
                         let status = outcome.count(&mut groups_count);
                         if matches!(outcome, Outcome::Created | Outcome::Adopted) {
                             target.operation = "create".into();
@@ -307,14 +312,12 @@ impl Client {
                             target.operation = "update".into();
                         }
                         if group.deleted {
-                            group.remote_id.clear();
                             settled_groups.insert(group.id.clone());
                         }
                         reporter.done(target, status, None);
                     }
                     Err(error) => {
-                        group.dirty = true;
-                        group.last_error = error.to_string();
+                        group.set_sync_state(group.sync_state().failed(&error));
                         groups_count.failed += 1;
                         reporter.done(target, "Failed", Some(&error));
                         if error.stops_sync() {
@@ -333,6 +336,7 @@ impl Client {
             traces: self.traces,
             users_count,
             groups_count,
+            group_followups,
             stopped,
         }
     }

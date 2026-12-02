@@ -32,12 +32,7 @@ impl Store {
                     .users
                     .iter()
                     .find(|synced| synced.id == user.id)
-                    .map(|synced| ResourceSyncState {
-                        remote_id: synced.remote_id.clone(),
-                        dirty: synced.dirty,
-                        deleted: synced.deleted,
-                        last_error: synced.last_error.clone(),
-                    })
+                    .map(|synced| synced.sync_state())
                     .unwrap_or(ResourceSyncState {
                         deleted: true,
                         ..Default::default()
@@ -45,19 +40,14 @@ impl Store {
                 directory.user_sync.insert(user.id.clone(), state);
             }
             for group in &directory.groups {
-                if !selected("group", &group.id) {
+                if !selected("group", &group.id) && !result.group_followups.contains(&group.id) {
                     continue;
                 }
                 let state = result
                     .groups
                     .iter()
                     .find(|synced| synced.id == group.id)
-                    .map(|synced| ResourceSyncState {
-                        remote_id: synced.remote_id.clone(),
-                        dirty: synced.dirty,
-                        deleted: synced.deleted,
-                        last_error: synced.last_error.clone(),
-                    })
+                    .map(|synced| synced.sync_state())
                     .unwrap_or(ResourceSyncState {
                         deleted: true,
                         ..Default::default()
@@ -124,8 +114,11 @@ impl Store {
         })
     }
 }
-pub(super) fn append_traces(directory: &mut Directory, traces: &[Trace]) {
+pub fn append_traces(directory: &mut Directory, traces: &[Trace]) {
     for trace in traces {
+        if trace.resource_id.trim().is_empty() {
+            continue;
+        }
         let operations = match trace.resource_type.as_str() {
             "user" => &mut directory.user_operations,
             "group" => &mut directory.group_operations,
@@ -165,9 +158,8 @@ pub(super) fn append_traces(directory: &mut Directory, traces: &[Trace]) {
     }
 }
 pub(super) fn purge(directory: &mut Directory) {
-    let settled = |state: Option<&ResourceSyncState>| {
-        state.is_some_and(|state| state.deleted && !state.dirty && state.remote_id.is_empty())
-    };
+    let settled =
+        |state: Option<&ResourceSyncState>| state.is_some_and(ResourceSyncState::deletion_settled);
     let users = directory
         .users
         .iter()

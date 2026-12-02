@@ -229,20 +229,29 @@ impl Directory {
             .collect::<Vec<_>>();
         for target in ids {
             if self.environment.settings.scim_enabled || self.user_sync.contains_key(&target) {
-                let sync = self.user_sync.entry(target.clone()).or_default();
-                sync.dirty = true;
-                sync.deleted = deleted && target == id;
-                sync.last_error.clear();
+                let entry = self.user_sync.entry(target.clone()).or_default();
+                *entry = entry.pending(deleted && target == id);
+            }
+        }
+        if deleted {
+            let group_ids = self
+                .groups
+                .iter()
+                .filter(|group| {
+                    !group.deleted && group.fields.member_ids.iter().any(|member| member == id)
+                })
+                .map(|group| group.id.clone())
+                .collect::<Vec<_>>();
+            for group_id in group_ids {
+                self.mark_group_dirty(&group_id, false);
             }
         }
     }
 
     pub(crate) fn mark_group_dirty(&mut self, id: &str, deleted: bool) {
         if self.environment.settings.scim_enabled || self.group_sync.contains_key(id) {
-            let sync = self.group_sync.entry(id.into()).or_default();
-            sync.dirty = true;
-            sync.deleted = deleted;
-            sync.last_error.clear();
+            let entry = self.group_sync.entry(id.into()).or_default();
+            *entry = entry.pending(deleted);
         }
     }
 
@@ -358,13 +367,16 @@ fn normalize_user(user: &mut UserInput) {
 
 pub(crate) fn validate_user(directory: &Directory, user: &User) -> Result<(), Error> {
     let fields = &user.fields;
-    if fields.given_name.is_empty() {
+    let given_name = fields.given_name.trim();
+    let email = fields.email.trim();
+    let username = fields.username.trim();
+    if given_name.is_empty() {
         return Err(Error::Validation("given name is required".into()));
     }
-    if fields.email.is_empty() {
+    if email.is_empty() {
         return Err(Error::Validation("email is required".into()));
     }
-    if !fields.email.contains('@') {
+    if !email.contains('@') {
         return Err(Error::Validation(
             "email must look like an email address".into(),
         ));
@@ -374,16 +386,16 @@ pub(crate) fn validate_user(directory: &Directory, user: &User) -> Result<(), Er
         .iter()
         .filter(|value| value.id != user.id && !value.deleted)
     {
-        let label = if existing.fields.email.is_empty() {
-            &existing.fields.username
+        let label = if existing.fields.email.trim().is_empty() {
+            existing.fields.username.trim()
         } else {
-            &existing.fields.email
+            existing.fields.email.trim()
         };
         for (name, value, other) in [
-            ("email", &fields.email, &existing.fields.email),
-            ("username", &fields.username, &existing.fields.username),
+            ("email", email, existing.fields.email.trim()),
+            ("username", username, existing.fields.username.trim()),
         ] {
-            if crate::casefold::equal(value, other.trim()) {
+            if crate::casefold::equal(value, other) {
                 return Err(Error::Validation(format!(
                     "{name} {value:?} is already used by {label}"
                 )));
@@ -481,8 +493,8 @@ pub(crate) fn validate_attributes(
     Ok(())
 }
 
-fn validate_group(name: &str) -> Result<(), Error> {
-    if name.is_empty() {
+pub(crate) fn validate_group(name: &str) -> Result<(), Error> {
+    if name.trim().is_empty() {
         return Err(Error::Validation("group name is required".into()));
     }
     Ok(())
