@@ -36,6 +36,12 @@ impl Action {
         }
     }
 }
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ArmedFaultBanner {
+    pub kind: &'static str,
+    pub summary: String,
+}
+
 #[derive(Clone, Serialize)]
 pub struct ResiliencePreset {
     pub id: &'static str,
@@ -194,6 +200,30 @@ impl Identity {
         );
         Ok(run)
     }
+    pub fn armed_fault_banner(&self, id: &str) -> Result<Option<ArmedFaultBanner>> {
+        self.0.store.directory(id)?;
+        let now = Utc::now();
+        let mut memory = self.memory()?;
+        if let Some(run) = memory.resilience.get_mut(id) {
+            run.expire(now);
+            if run.active() {
+                return Ok(Some(ArmedFaultBanner {
+                    kind: "resilience",
+                    summary: format!("{} ({})", run.name, run.progress()),
+                }));
+            }
+        }
+        if let Some(faults) = memory.faults.get(id) {
+            let description = faults.describe();
+            if !description.is_empty() {
+                return Ok(Some(ArmedFaultBanner {
+                    kind: "faults",
+                    summary: format!("Next flow: {description}"),
+                }));
+            }
+        }
+        Ok(None)
+    }
     pub fn resilience_run(&self, id: &str) -> Result<Option<ResilienceRun>> {
         self.0.store.directory(id)?;
         let mut memory = self.memory()?;
@@ -254,7 +284,7 @@ impl Memory {
             revision.send_modify(|value| *value = value.wrapping_add(1));
         }
     }
-    pub(super) fn flow_faults(&mut self, id: &str, values: &Parameters) -> Faults {
+    pub(super) fn flow_faults(&mut self, id: &str, protocol: &str, values: &Parameters) -> Faults {
         let explicit = Faults::from_parameters(values);
         if explicit.active() {
             return explicit;
@@ -268,6 +298,7 @@ impl Memory {
             run.expire(now);
             if run.active()
                 && run.phase == "flow"
+                && (protocol.is_empty() || run.protocol == "both" || run.protocol == protocol)
                 && let Action::Flow(faults) = run.action.clone()
             {
                 run.state = "completed".into();

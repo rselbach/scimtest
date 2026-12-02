@@ -11,7 +11,7 @@ pub use lifecycle::{JoinerInput, LifecycleMessage, LifecycleRun, LifecycleStep, 
 pub(crate) mod faults;
 mod playground;
 mod resilience;
-pub use resilience::{ResiliencePreset, ResilienceRun};
+pub use resilience::{ArmedFaultBanner, ResiliencePreset, ResilienceRun};
 mod saml;
 mod saml_logout;
 mod sessions;
@@ -20,6 +20,7 @@ pub use saml::SamlAuthorization;
 pub use saml_logout::SamlLogout;
 mod tokens;
 pub use sessions::Logout;
+use sessions::LogoutConfirmToken;
 
 use crate::{
     Error, Store,
@@ -98,6 +99,7 @@ struct Memory {
     access: HashMap<String, Access>,
     refresh: HashMap<String, Refresh>,
     sessions: HashMap<String, Session>,
+    logout_confirm_tokens: HashMap<String, LogoutConfirmToken>,
     flows: HashMap<String, Vec<Value>>,
     inspections: HashMap<String, Vec<Value>>,
     saml_inspections: HashMap<String, Vec<Value>>,
@@ -230,8 +232,63 @@ impl Identity {
             .cloned()
             .unwrap_or_default())
     }
+    pub fn purge_environment(&self, id: &str) -> Result<()> {
+        if id.is_empty() {
+            return Ok(());
+        }
+        let mut memory = self.memory()?;
+        memory.codes.retain(|_, grant| grant.environment != id);
+        memory
+            .access
+            .retain(|_, access| access.grant.environment != id);
+        memory
+            .refresh
+            .retain(|_, refresh| refresh.grant.environment != id);
+        let removed_sessions = memory
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.environment == id)
+            .map(|(session_id, _)| session_id.clone())
+            .collect::<Vec<_>>();
+        memory
+            .sessions
+            .retain(|_, session| session.environment != id);
+        memory
+            .logout_confirm_tokens
+            .retain(|_, token| token.environment != id);
+        for session_id in removed_sessions {
+            memory.logout_results.remove(&session_id);
+        }
+        memory.faults.remove(id);
+        memory.resilience.remove(id);
+        memory.lifecycle.remove(id);
+        memory.inspections.remove(id);
+        memory.saml_inspections.remove(id);
+        memory.saml_logouts.remove(id);
+        memory
+            .saml_deliveries
+            .retain(|_, (env_id, _, _)| env_id != id);
+        memory.flows.remove(id);
+        Ok(())
+    }
 }
 impl Memory {
+    pub(super) fn evict_oldest<T>(
+        map: &mut HashMap<String, T>,
+        cap: usize,
+        key_time: impl Fn(&T) -> DateTime<Utc>,
+    ) {
+        if map.len() < cap {
+            return;
+        }
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, entry)| key_time(entry))
+            .map(|(key, _)| key.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
     fn prune(&mut self, now: DateTime<Utc>) {
         self.codes.retain(|_, value| value.expires > now);
         self.access.retain(|_, value| value.expires > now);
@@ -281,10 +338,18 @@ impl Memory {
             .inspections
             .entry(grant.environment.clone())
             .or_default();
+        let id_token_header = token
+            .split('.')
+            .next()
+            .filter(|_| !token.is_empty())
+            .and_then(|part| URL_SAFE_NO_PAD.decode(part).ok())
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .and_then(|value| serde_json::to_string_pretty(&value).ok())
+            .unwrap_or_default();
         let entry = json!({"Stage":stage, "ClientID":grant.client, "User":label(user),
             "RedirectURI":grant.redirect, "Scope":grant.scope, "PKCE":!grant.challenge.is_empty(),
             "Claims":if claims.is_null() { String::new() } else { serde_json::to_string_pretty(claims).map_err(Error::from)? },
-            "IDToken":token, "Faults":grant.faults.describe(), "UpdatedAt":Utc::now()});
+            "IDTokenHeader":id_token_header, "IDToken":token, "Faults":grant.faults.describe(), "UpdatedAt":Utc::now()});
         if !token.is_empty()
             && let Some(previous) = entries.iter_mut().find(|value| {
                 value["ClientID"] == grant.client

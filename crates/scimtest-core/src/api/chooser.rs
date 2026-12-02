@@ -62,8 +62,15 @@ pub(super) fn chooser(
             html.push_str("<div class=\"search-row\"><input type=\"search\" placeholder=\"Search name, username, or email\" aria-label=\"Search users\" aria-controls=\"user-list\" autocomplete=\"off\" autofocus data-user-search><span class=\"match-count\" aria-live=\"polite\" data-match-count></span></div><div class=\"user-list\" id=\"user-list\" role=\"radiogroup\" aria-label=\"Users\" data-user-list>");
             for user in &users {
                 let name = display_name(user);
+                let meta = if !user.fields.username.is_empty()
+                    && user.fields.username != user.fields.email
+                {
+                    format!("{} · {}", user.fields.username, user.fields.email)
+                } else {
+                    user.fields.email.clone()
+                };
                 html.push_str(&format!("<label class=\"user-option\" data-user-option data-search=\"{}\"><input type=\"radio\" name=\"user_id\" value=\"{}\" required{}><div><strong>{}</strong><span class=\"user-meta\">{}</span></div></label>",
-                    escape(&format!("{name} {} {}",user.fields.username,user.fields.email)),escape(&user.id),if user.id==options.selected_user_id { " checked" } else { "" },escape(&name),escape(&user.fields.email)));
+                    escape(&format!("{name} {} {}",user.fields.username,user.fields.email)),escape(&user.id),if user.id==options.selected_user_id { " checked" } else { "" },escape(&name),escape(&meta)));
             }
             html.push_str("<div class=\"no-matches\" hidden data-no-matches>No users match your search.</div></div>");
         }
@@ -80,7 +87,9 @@ pub(super) fn chooser(
         }
         html.push_str("</select></label><button type=\"submit\" data-continue>Continue</button><button type=\"submit\" formnovalidate name=\"deny\" value=\"1\" class=\"secondary\" data-deny>Deny</button></div></form>");
     } else {
-        html.push_str("<div class=\"empty\">Create an active user before starting sign-in.</div>");
+        html.push_str(&format!(
+            "<div class=\"empty\"><span>Create an active user before starting sign-in.</span><form method=\"post\" action=\"{action}\" style=\"padding:0\">{hidden}<button type=\"submit\" formnovalidate name=\"deny\" value=\"1\" class=\"secondary\">Cancel and return to app</button></form></div>"
+        ));
     }
     html.push_str("</main>");
     if !identifier && !users.is_empty() {

@@ -141,7 +141,33 @@ impl Identity {
             .map(String::as_str)
             .unwrap_or(contexts[0])
             .into();
-        let faults = memory.flow_faults(&environment.id, values);
+        let faults = memory.flow_faults(&environment.id, "saml", values);
+        if faults.saml_status_value().is_some() {
+            let key = self.0.store.active_signing_key(&environment.id)?;
+            let posted = build_response(&directory, user, &key, base, &context, &faults)?;
+            let encoded = STANDARD.encode(&posted.xml);
+            let entries = memory
+                .saml_inspections
+                .entry(environment.id.clone())
+                .or_default();
+            entries.insert(0,json!({"User":label(user),"ACSURL":context.acs_url,"InResponseTo":context.in_response_to,"AssertionID":posted.assertion_id,
+                "ResponseXML":posted.xml,"PlaintextAssertionXML":posted.plaintext_assertion,"EncodedResponse":encoded,"Faults":faults.describe(),"UpdatedAt":now.to_rfc3339_opts(chrono::SecondsFormat::Secs,true)}));
+            entries.truncate(10);
+            memory.protocol_event(
+                &environment.id,
+                "saml",
+                "sso",
+                "ok",
+                &label(user),
+                &format!("Response posted to {} (faults injected)", context.acs_url),
+            );
+            return Ok(SamlAuthorization::Response {
+                acs_url: context.acs_url,
+                saml_response: encoded,
+                relay_state: param(values, "RelayState").into(),
+                session: String::new(),
+            });
+        }
         context.assertion_id = if faults.tampers("replayed_assertion") {
             memory
                 .saml_inspections
@@ -158,19 +184,23 @@ impl Identity {
         } else {
             crate::store::new_id("saml-assertion")
         };
-        let mut session =
-            memory.join_session(environment, user, authn.clone(), cookie, "saml", now);
+        let prepared_index = remembered
+            .as_ref()
+            .filter(|session| session.user == user.id && !session.saml_index.is_empty())
+            .map(|session| session.saml_index.clone())
+            .unwrap_or_else(|| crate::store::new_id("saml-session"));
+        context.session_index = prepared_index.clone();
+        context.authn_time = authn.time;
+        context.authn_context = authn.context.clone();
+        let key = self.0.store.active_signing_key(&environment.id)?;
+        let posted = build_response(&directory, user, &key, base, &context, &faults)?;
+        let mut session = memory.join_session(environment, user, authn, cookie, "saml", now);
         if session.saml_index.is_empty() {
-            session.saml_index = crate::store::new_id("saml-session");
+            session.saml_index = prepared_index;
         }
         session.saml_name_id = name_id(environment, user).into();
         session.saml_name_id_format = name_id_format(environment);
         memory.sessions.insert(session.id.clone(), session.clone());
-        context.session_index = session.saml_index.clone();
-        context.authn_time = authn.time;
-        context.authn_context = authn.context;
-        let key = self.0.store.active_signing_key(&environment.id)?;
-        let posted = build_response(&directory, user, &key, base, &context, &faults)?;
         if let Some((groups, carried)) =
             posted.group_values(&environment.settings.saml_attribute_mappings.groups)
         {

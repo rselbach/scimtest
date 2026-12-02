@@ -42,6 +42,7 @@ pub(super) async fn authorize(
         let values: Parameters =
             serde_json::from_value(serde_json::to_value(input).map_err(Error::from)?)
                 .map_err(Error::from)?;
+        let state_for_cookie = state.clone();
         let outcome = state
             .identity
             .authorize(
@@ -62,7 +63,13 @@ pub(super) async fn authorize(
             } => {
                 let mut response = Json(json!({"code":code,"redirect_uri":redirect,"state":state}))
                     .into_response();
-                oidc::set_cookie(&mut response, &environment.slug, &session, false);
+                oidc::set_cookie_for(
+                    &state_for_cookie,
+                    &mut response,
+                    &environment.slug,
+                    &session,
+                    false,
+                );
                 Ok(response)
             }
             Authorization::Redirect(uri) => {

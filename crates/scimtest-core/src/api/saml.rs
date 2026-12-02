@@ -70,10 +70,16 @@ async fn metadata(
         )
             .into_response();
         if query.get("download").is_some_and(|value| value == "1") {
+            let filename_slug = crate::slugify(&directory.environment.slug);
+            let filename_slug = if filename_slug.is_empty() {
+                "app"
+            } else {
+                &filename_slug
+            };
             response.headers_mut().insert(
                 header::CONTENT_DISPOSITION,
                 HeaderValue::from_str(&format!(
-                    "attachment; filename=\"scimtest-{slug}-idp-metadata.xml\""
+                    "attachment; filename=\"scimtest-{filename_slug}-idp-metadata.xml\""
                 ))
                 .map_err(|_| ProtocolError::new("server_error", "invalid filename"))?,
             );
@@ -92,12 +98,18 @@ async fn certificate(
             return Err(Error::NotFound("SAML environment").into());
         }
         let key = store.active_signing_key(&directory.environment.id)?;
+        let filename_slug = crate::slugify(&directory.environment.slug);
+        let filename_slug = if filename_slug.is_empty() {
+            "app"
+        } else {
+            &filename_slug
+        };
         Ok((
             [
                 (header::CONTENT_TYPE, "application/x-pem-file".to_owned()),
                 (
                     header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"scimtest-{slug}.pem\""),
+                    format!("attachment; filename=\"scimtest-{filename_slug}.pem\""),
                 ),
             ],
             key.stored.certificate_pem,
@@ -114,6 +126,10 @@ async fn sso_get(
 ) -> Result<Response, ProtocolError> {
     let query = query.unwrap_or_default();
     let values = oidc::parameters(query.as_bytes())?;
+    if values.contains_key("SAMLRequest") {
+        crate::saml::unique_raw_query_value(&query, "SAMLRequest", true)?;
+        crate::saml::unique_raw_query_value(&query, "RelayState", false)?;
+    }
     sso(state, slug, values, headers, query, false, false).await
 }
 async fn sso_post(
@@ -125,6 +141,10 @@ async fn sso_post(
 ) -> Result<Response, ProtocolError> {
     let query = query.unwrap_or_default();
     let original = oidc::parameters(query.as_bytes())?;
+    if original.contains_key("SAMLRequest") {
+        crate::saml::unique_raw_query_value(&query, "SAMLRequest", true)?;
+        crate::saml::unique_raw_query_value(&query, "RelayState", false)?;
+    }
     let mut values = original.clone();
     values.extend(oidc::form(&headers, &bytes)?);
     if let Some(message) = original
@@ -149,16 +169,21 @@ async fn sso(
     post: bool,
     json_response: bool,
 ) -> Result<Response, ProtocolError> {
+    let state_for_cookie = state.clone();
     oidc::protocol(state.clone(),move |identity,store| {
         let base = keys::effective_base(&store,&state.tunnel,&state.host,&headers)?;
         let outcome = identity.saml_sign_in(&slug,&values,&oidc::cookie(&headers,&slug),&base,&query,post)?;
         match outcome {
-            SamlAuthorization::Chooser { directory,options } if !json_response=>Ok(Html(oidc::chooser("SAML sign-in",&directory,&values,&options)).into_response()),
+            SamlAuthorization::Chooser { directory,options } if !json_response=>{
+                let mut response = Html(oidc::chooser("SAML sign-in",&directory,&values,&options)).into_response();
+                oidc::apply_security_headers(&mut response);
+                Ok(response)
+            }
             SamlAuthorization::Chooser { .. }=>Err(ProtocolError::new("invalid_request","active user is required")),
             SamlAuthorization::Response { acs_url,saml_response,relay_state,session }=>{
                 let mut response = if json_response { Json(json!({"acs_url":acs_url,"saml_response":saml_response,"relay_state":relay_state})).into_response() }
                     else { Html(post_back(&acs_url,&saml_response,&relay_state)).into_response() };
-                if !session.is_empty() { oidc::set_cookie(&mut response,&slug,&session,false); }
+                if !session.is_empty() { oidc::set_cookie_for(&state_for_cookie,&mut response,&slug,&session,false); }
                 Ok(response)
             }
         }
@@ -219,6 +244,7 @@ async fn slo(
     query: String,
     post: bool,
 ) -> Result<Response, ProtocolError> {
+    let state_for_cookie = state.clone();
     oidc::protocol(state.clone(),move |identity,store| {
         let base = keys::effective_base(&store,&state.tunnel,&state.host,&headers)?;
         match identity.saml_logout(&slug,&values,&oidc::cookie(&headers,&slug),&base,&query,post)? {
@@ -228,10 +254,14 @@ async fn slo(
                 } else {
                     Html(post_form(&message.destination,message.param,&message.encoded,&message.relay_state)).into_response()
                 };
-                if clear_cookie { oidc::set_cookie(&mut response,&slug,"",true); }
+                if clear_cookie { oidc::set_cookie_for(&state_for_cookie,&mut response,&slug,"",true); }
                 Ok(response)
             }
-            SamlLogout::Complete { user,detail } => Ok(Html(format!("<!doctype html><html><head><meta charset=utf-8><title>Signed out</title></head><body><h1>Signed out</h1><p>{}</p><p>{}</p></body></html>",oidc::escape(&user),oidc::escape(&detail))).into_response())
+            SamlLogout::Complete { user,detail } => {
+                let mut response = Html(format!("<!doctype html><html><head><meta charset=utf-8><title>Signed out</title></head><body><h1>Signed out</h1><p>{}</p><p>{}</p></body></html>",oidc::escape(&user),oidc::escape(&detail))).into_response();
+                oidc::apply_security_headers(&mut response);
+                Ok(response)
+            }
         }
     }).await
 }

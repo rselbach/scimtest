@@ -217,11 +217,11 @@ api_routes! {
     post "/api/v1/environments/{environment_id}/tools/delete-all", vec![] => delete_all, true;
     post "/api/v1/environments/{environment_id}/tools/clear-local", vec![] => clear_local, true;
     get "/api/v1/environments/{environment_id}/backup", vec![] => backup, false;
-    post "/api/v1/environments/{environment_id}/import/preview", vec![] => import_preview, true;
+    post "/api/v1/environments/{environment_id}/import/preview", vec![] => import_preview, false;
     get "/api/v1/environments/{environment_id}/import/preview", vec![] => import_preview_get, false;
     post "/api/v1/environments/{environment_id}/import/apply", vec![] => import_apply, true;
     post "/api/v1/environments/{environment_id}/scim/discover", vec![] => scim_discover, true;
-    post "/api/v1/environments/{environment_id}/scim/test", vec![] => scim_test, true;
+    post "/api/v1/environments/{environment_id}/scim/test", vec![] => scim_test, false;
     get "/api/v1/environments/{environment_id}/sync/plan", vec![] => sync_plan, false;
     get "/api/v1/environments/{environment_id}/sync/status", vec![] => sync_status, false;
     post "/api/v1/environments/{environment_id}/sync/start", vec![] => sync_start, false;
@@ -235,7 +235,7 @@ api_routes! {
     post "/api/v1/environments/{environment_id}/saml/logout", vec!["session_id", "binding"] => saml_logout, false;
     get "/api/v1/environments/{environment_id}/saml/logouts", vec![] => saml_logouts, false;
     post "/api/v1/environments/{environment_id}/oidc/authorize", vec!["user_id", "login_identifier", "response_type", "client_id", "redirect_uri", "state", "scope", "nonce", "code_challenge", "code_challenge_method", "acr_values", "authn_strength"] => authorize, false;
-    post "/api/v1/environments/{environment_id}/oidc/playground", vec!["user_id", "login_identifier", "faults", "refresh"] => playground, false;
+    post "/api/v1/environments/{environment_id}/oidc/playground", vec!["user_id", "login_identifier", "faults", "refresh", "refresh_scope"] => playground, false;
     get "/api/v1/environments/{environment_id}/oidc/tokens", vec![] => oidc_tokens, false;
     delete "/api/v1/environments/{environment_id}/oidc/tokens", vec![] => revoke_oidc_tokens, false;
     get "/api/v1/environments/{environment_id}/sessions", vec![] => sessions, false;
@@ -423,15 +423,35 @@ async fn update_environment(
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<Environment>, ApiError> {
     let patch = decode(body)?;
-    run(state, move |store| store.update_environment(&id, patch)).await
+    let identity = state.identity.clone();
+    run(state, move |store| {
+        let previous_slug = store
+            .directory(&id)
+            .ok()
+            .map(|directory| directory.environment.slug);
+        let updated = store.update_environment(&id, patch)?;
+        if previous_slug
+            .as_deref()
+            .is_some_and(|slug| slug != updated.slug)
+            && let Err(error) = identity.purge_environment(&id)
+        {
+            eprintln!("Purge environment runtime state: {}", error.description);
+        }
+        Ok(updated)
+    })
+    .await
 }
 
 async fn delete_environment(
     State(state): State<ApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    let identity = state.identity.clone();
     run(state, move |store| {
         store.delete_environment(&id)?;
+        if let Err(error) = identity.purge_environment(&id) {
+            eprintln!("Purge environment runtime state: {}", error.description);
+        }
         Ok(json!({"message": "environment deleted"}))
     })
     .await

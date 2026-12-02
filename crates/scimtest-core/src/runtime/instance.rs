@@ -127,6 +127,12 @@ fn open(state_file: &Path) -> Result<File> {
         .open(PathBuf::from(lock_name))
         .context("Open instance lock")?;
     validate_private_file(&file).context("Inspect instance lock")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .context("Secure instance lock")?;
+    }
     Ok(file)
 }
 fn try_acquire(file: &File) -> Result<bool> {

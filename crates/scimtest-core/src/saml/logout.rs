@@ -223,12 +223,16 @@ pub fn read_logout(values: &Parameters, post: bool) -> Result<LogoutMessage, Err
             "SAML LogoutRequest ID is required".into(),
         ));
     }
-    let text = |namespace, name| {
-        crypto::child(&document, root, namespace, name)
-            .map(|node| document.text_content_deep(node).trim().to_owned())
-            .unwrap_or_default()
+    let name_id = match crypto::child(&document, root, ASSERTION_NS, "NameID") {
+        Some(node) => super::request::strict_element_text(&document, node)
+            .map_err(|error| Error::Validation(format!("SAML {kind} NameID: {error}")))?,
+        None => String::new(),
     };
-    let name_id = text(ASSERTION_NS, "NameID");
+    let issuer = match crypto::child(&document, root, ASSERTION_NS, "Issuer") {
+        Some(node) => super::request::strict_element_text(&document, node)
+            .map_err(|error| Error::Validation(format!("SAML {kind} Issuer: {error}")))?,
+        None => String::new(),
+    };
     if !response {
         if ["EncryptedID", "BaseID"]
             .iter()
@@ -249,12 +253,14 @@ pub fn read_logout(values: &Parameters, post: bool) -> Result<LogoutMessage, Err
         .unwrap_or_default()
         .trim()
         .to_owned();
-    let session_indexes = document
-        .children(root)
-        .into_iter()
-        .filter(|node| crypto::named(&document, *node, PROTOCOL_NS, "SessionIndex"))
-        .map(|node| document.text_content_deep(node).trim().to_owned())
-        .collect();
+    let mut session_indexes = Vec::new();
+    for node in document.children(root) {
+        if crypto::named(&document, node, PROTOCOL_NS, "SessionIndex") {
+            let value = super::request::strict_element_text(&document, node)
+                .map_err(|error| Error::Validation(format!("SAML {kind} SessionIndex: {error}")))?;
+            session_indexes.push(value);
+        }
+    }
     let status = crypto::child(&document, root, PROTOCOL_NS, "Status").and_then(|status| {
         let code = crypto::child(&document, status, PROTOCOL_NS, "StatusCode")?;
         let value = document.get_attribute(code, "Value")?.trim();
@@ -269,7 +275,7 @@ pub fn read_logout(values: &Parameters, post: bool) -> Result<LogoutMessage, Err
                 .trim()
                 .into(),
             message: crypto::child(&document, status, PROTOCOL_NS, "StatusMessage")
-                .map(|node| document.text_content_deep(node).trim().to_owned())
+                .map(|node| super::request::element_full_text(&document, node))
                 .unwrap_or_default(),
         })
     });
@@ -282,7 +288,7 @@ pub fn read_logout(values: &Parameters, post: bool) -> Result<LogoutMessage, Err
         name_id,
         name_id_format,
         session_indexes,
-        issuer: text(ASSERTION_NS, "Issuer"),
+        issuer,
         destination: attribute("Destination"),
         issued: attribute("IssueInstant"),
         expiry: attribute("NotOnOrAfter"),

@@ -67,36 +67,29 @@ pub fn parse_authn_request(encoded: &str) -> Result<AuthnRequest, Error> {
             .trim()
             .to_owned()
     };
-    let issuer = document
-        .children(root)
-        .into_iter()
-        .find(|node| {
-            document
-                .element(*node)
-                .is_some_and(|element| element.name.local_name == "Issuer")
-        })
-        .map(|node| document.text_content_deep(node).trim().to_owned())
-        .unwrap_or_default();
+    let issuer = strict_child_text_by_local_name(&document, root, "Issuer")
+        .map_err(|error| Error::Validation(format!("SAML AuthnRequest Issuer: {error}")))?;
     let requested = document.children(root).into_iter().find(|node| {
         document
             .element(*node)
             .is_some_and(|element| element.name.local_name == "RequestedAuthnContext")
     });
-    let contexts = requested
-        .map(|requested| {
-            document
-                .children(requested)
-                .into_iter()
-                .filter(|node| {
-                    document
-                        .element(*node)
-                        .is_some_and(|element| element.name.local_name == "AuthnContextClassRef")
-                })
-                .map(|node| document.text_content_deep(node).trim().to_owned())
-                .filter(|value| !value.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut contexts = Vec::new();
+    if let Some(requested) = requested {
+        for node in document.children(requested) {
+            if document
+                .element(node)
+                .is_some_and(|element| element.name.local_name == "AuthnContextClassRef")
+            {
+                let text = strict_element_text(&document, node).map_err(|error| {
+                    Error::Validation(format!("SAML AuthnRequest AuthnContextClassRef: {error}"))
+                })?;
+                if !text.is_empty() {
+                    contexts.push(text);
+                }
+            }
+        }
+    }
     Ok(AuthnRequest {
         id: attribute("ID"),
         issuer,
@@ -114,6 +107,52 @@ pub fn parse_authn_request(encoded: &str) -> Result<AuthnRequest, Error> {
             .unwrap_or_default(),
     })
 }
+pub(super) fn element_full_text(
+    document: &bergshamra::xml::Document<'_>,
+    node: bergshamra::xml::NodeId,
+) -> String {
+    let mut text = String::new();
+    for child in document.children(node) {
+        match document.node_kind(child) {
+            Some(bergshamra::xml::uppsala::NodeKind::Text(value))
+            | Some(bergshamra::xml::uppsala::NodeKind::CData(value)) => text.push_str(value),
+            _ => {}
+        }
+    }
+    text.trim().to_owned()
+}
+pub(super) fn strict_element_text(
+    document: &bergshamra::xml::Document<'_>,
+    node: bergshamra::xml::NodeId,
+) -> Result<String, String> {
+    if document
+        .children(node)
+        .into_iter()
+        .any(|child| document.element(child).is_some())
+    {
+        let name = document
+            .element(node)
+            .map(|element| element.name.local_name.as_ref())
+            .unwrap_or("element");
+        return Err(format!("unexpected child element inside {name}"));
+    }
+    Ok(element_full_text(document, node))
+}
+pub(super) fn strict_child_text_by_local_name(
+    document: &bergshamra::xml::Document<'_>,
+    parent: bergshamra::xml::NodeId,
+    local_name: &str,
+) -> Result<String, String> {
+    for child in document.children(parent) {
+        if document
+            .element(child)
+            .is_some_and(|element| element.name.local_name == local_name)
+        {
+            return strict_element_text(document, child);
+        }
+    }
+    Ok(String::new())
+}
 fn first_local_text(
     document: &bergshamra::xml::Document<'_>,
     node: bergshamra::xml::NodeId,
@@ -123,7 +162,7 @@ fn first_local_text(
         .element(node)
         .is_some_and(|element| element.name.local_name == name)
     {
-        let text = document.text_content_deep(node).trim().to_owned();
+        let text = element_full_text(document, node);
         if !text.is_empty() {
             return Some(text);
         }
@@ -164,6 +203,12 @@ pub fn resolve_request(
             ..Default::default()
         });
     }
+    if !raw_query.is_empty()
+        && url::form_urlencoded::parse(raw_query.as_bytes()).any(|(name, _)| name == "SAMLRequest")
+    {
+        unique_raw_query_value(raw_query, "SAMLRequest", true)?;
+        unique_raw_query_value(raw_query, "RelayState", false)?;
+    }
     if !settings.saml_request_certificate_pem.is_empty() {
         let redirect = url::form_urlencoded::parse(raw_query.as_bytes())
             .any(|(name, value)| name == "SAMLRequest" && !value.is_empty());
@@ -193,14 +238,17 @@ pub fn resolve_request(
             "SAML AuthnRequest issuer does not match the configured app".into(),
         ));
     }
-    if !request.destination.is_empty()
-        && request.destination
-            != format!(
-                "{}/saml/{}/sso",
-                base.trim_end_matches('/'),
-                environment.slug
-            )
-    {
+    let expected_destination = format!(
+        "{}/saml/{}/sso",
+        base.trim_end_matches('/'),
+        environment.slug
+    );
+    if !settings.saml_request_certificate_pem.is_empty() && request.destination.is_empty() {
+        return Err(Error::Validation(format!(
+            "signed SAML AuthnRequest must carry Destination {expected_destination}"
+        )));
+    }
+    if !request.destination.is_empty() && request.destination != expected_destination {
         return Err(Error::Validation(
             "SAML AuthnRequest destination does not match this IDP".into(),
         ));
@@ -226,10 +274,10 @@ pub fn verify_redirect(
 ) -> Result<(), Error> {
     use rsa::{Pkcs1v15Sign, RsaPublicKey, pkcs8::DecodePublicKey};
     use sha2::{Digest, Sha256, Sha384, Sha512};
-    let raw_message = raw_value(query, message, true)?.unwrap_or_default();
-    let relay = raw_value(query, "RelayState", false)?;
-    let algorithm = raw_value(query, "SigAlg", true)?.unwrap_or_default();
-    let signature = raw_value(query, "Signature", true)?.unwrap_or_default();
+    let raw_message = unique_raw_query_value(query, message, true)?.unwrap_or_default();
+    let relay = unique_raw_query_value(query, "RelayState", false)?;
+    let algorithm = unique_raw_query_value(query, "SigAlg", true)?.unwrap_or_default();
+    let signature = unique_raw_query_value(query, "Signature", true)?.unwrap_or_default();
     let signed = format!(
         "{message}={raw_message}{}&SigAlg={algorithm}",
         relay
@@ -270,12 +318,17 @@ pub fn verify_redirect(
     };
     result.map_err(|_| Error::Validation(format!("invalid SAML {kind} signature")))
 }
-fn raw_value<'a>(query: &'a str, name: &str, required: bool) -> Result<Option<&'a str>, Error> {
+pub fn unique_raw_query_value<'a>(
+    query: &'a str,
+    name: &str,
+    required: bool,
+) -> Result<Option<&'a str>, Error> {
     let mut value = None;
     for part in query.split('&') {
-        let Some((key, candidate)) = part.split_once('=') else {
+        if part.is_empty() {
             continue;
-        };
+        }
+        let (key, candidate) = part.split_once('=').unwrap_or((part, ""));
         if query_decode(key)? != name {
             continue;
         }
