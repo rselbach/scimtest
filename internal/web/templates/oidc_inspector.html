@@ -12,12 +12,25 @@
       <div><dt>PKCE</dt><dd>{{if .Inspection.PKCE}}Used{{else}}Not used{{end}}</dd></div>
       {{if .Inspection.Faults}}<div><dt>Faults applied</dt><dd>{{.Inspection.Faults}}</dd></div>{{end}}
     </dl>
+    {{if .Inspection.IDTokenHeader}}
+    <div class="payload-head">
+      <h3>JWT header</h3>
+      <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy JWT header" title="Copy JWT header">Copy</button>
+    </div>
+    <pre class="inspector-payload">{{.Inspection.IDTokenHeader}}</pre>
+    {{end}}
     {{if .Inspection.Claims}}
-    <h3>Decoded ID token claims</h3>
+    <div class="payload-head">
+      <h3>Decoded ID token claims</h3>
+      <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy decoded ID token claims" title="Copy decoded ID token claims">Copy</button>
+    </div>
     <pre class="inspector-payload">{{.Inspection.Claims}}</pre>
     {{end}}
     {{if .Inspection.IDToken}}
-    <h3>Raw ID token</h3>
+    <div class="payload-head">
+      <h3>Raw ID token</h3>
+      <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy raw ID token" title="Copy raw ID token">Copy</button>
+    </div>
     <pre class="inspector-payload">{{.Inspection.IDToken}}</pre>
     {{end}}
   </section>
@@ -26,14 +39,21 @@
     <h2>Previous flows</h2>
     {{range .History}}
     <details>
-      <summary>{{.UpdatedAt}} — {{.Stage}} — {{.User}}</summary>
+      <summary>{{.UpdatedAt}} — {{.Stage}} — {{.User}}{{if .Faults}} · Faults: {{.Faults}}{{end}}</summary>
       <dl class="inspector-details">
         <div><dt>Client ID</dt><dd class="mono">{{.ClientID}}</dd></div>
         <div><dt>Redirect URI</dt><dd class="mono">{{.RedirectURI}}</dd></div>
         <div><dt>Scope</dt><dd class="mono">{{.Scope}}</dd></div>
         <div><dt>PKCE</dt><dd>{{if .PKCE}}Used{{else}}Not used{{end}}</dd></div>
+        {{if .Faults}}<div><dt>Faults applied</dt><dd>{{.Faults}}</dd></div>{{end}}
       </dl>
-      {{if .Claims}}<pre class="inspector-payload">{{.Claims}}</pre>{{end}}
+      {{if .Claims}}
+      <div class="payload-head">
+        <h3>Decoded ID token claims</h3>
+        <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy flow claims" title="Copy flow claims">Copy</button>
+      </div>
+      <pre class="inspector-payload">{{.Claims}}</pre>
+      {{end}}
     </details>
     {{end}}
   </section>
@@ -42,6 +62,10 @@
   <section class="card card-empty">
     <div class="h">No OIDC flow recorded</div>
     <p>Run an OIDC sign-in for this environment, then return here to inspect the latest flow.</p>
+    <div class="card-empty-actions">
+      <a class="btn btn-primary" href="/inspect/oidc/{{.App.Slug}}/playground">Test with built-in RP</a>
+      <a class="btn" href="/oidc/{{.App.Slug}}/.well-known/openid-configuration" target="_blank" rel="noreferrer">Discovery JSON</a>
+    </div>
   </section>
   {{end}}
   {{if .Sessions}}
@@ -105,6 +129,5 @@
   {{end}}
   {{template "signing-keys" .}}
   {{template "flow-activity" .Events}}
-  {{template "fault-help" .}}
 </div>
 {{end}}

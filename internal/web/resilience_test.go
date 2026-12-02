@@ -252,7 +252,7 @@ func TestResiliencePageArmsAndDisarmsScenario(t *testing.T) {
 	r.Contains(page.Body.String(), "Active scenario")
 	r.Contains(page.Body.String(), "0 of 3 injections applied")
 	r.NotContains(page.Body.String(), "Choose a failure")
-	r.Contains(page.Body.String(), `<span class="badge dirty">Armed</span>`)
+	r.Contains(page.Body.String(), `<span class="badge armed">Armed</span>`)
 
 	disarm := httptest.NewRecorder()
 	svc.routes().ServeHTTP(disarm, httptest.NewRequest(http.MethodPost, "/inspect/resilience/example/disarm", nil))

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -149,10 +150,12 @@ func TestArmedFaultsApplyOnceWithoutURLParams(t *testing.T) {
 	r.Equal("/inspect/oidc/example", armRec.Header().Get("Location"))
 	r.True(svc.peekArmedFaults("example").active())
 
-	// The inspector shows the armed banner.
+	// The inspector shows the unified armed fault banner.
 	pageRec := httptest.NewRecorder()
 	svc.routes().ServeHTTP(pageRec, httptest.NewRequest(http.MethodGet, "/inspect/oidc/example", nil))
-	r.Contains(pageRec.Body.String(), "Faults armed for the next flow")
+	r.Contains(pageRec.Body.String(), "Fault armed")
+	r.Contains(pageRec.Body.String(), "invalid_grant")
+	r.Contains(pageRec.Body.String(), `action="/inspect/faults/example/disarm"`)
 
 	// A flow with no fault_* parameters consumes the armed fault.
 	code := authorizeForCode(t, svc, nil)
@@ -278,4 +281,53 @@ func decodeJWTHeader(t *testing.T, token string) map[string]any {
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(header, &decoded))
 	return decoded
+}
+
+func TestArmingQuickFaultClearsResilienceRunAndShowsTrafficBanner(t *testing.T) {
+	r := require.New(t)
+	svc := oidcFaultTestApp(t)
+
+	scenarioReq := httptest.NewRequest(http.MethodPost, "/inspect/resilience/example/arm", strings.NewReader(url.Values{
+		"preset": {"token-outage"},
+		"count":  {"2"},
+	}.Encode()))
+	scenarioReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	scenarioRec := httptest.NewRecorder()
+	svc.routes().ServeHTTP(scenarioRec, scenarioReq)
+	r.Equal(http.StatusSeeOther, scenarioRec.Code)
+	run, hasScenario := svc.resilienceRun("example", time.Now())
+	r.True(hasScenario)
+	r.True(run.active())
+
+	armReq := httptest.NewRequest(http.MethodPost, "/inspect/faults/example/arm", strings.NewReader(url.Values{
+		"fault_token_error": {"invalid_grant"},
+		"return_tab":        {"resilience"},
+	}.Encode()))
+	armReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	armRec := httptest.NewRecorder()
+	svc.routes().ServeHTTP(armRec, armReq)
+	r.Equal(http.StatusSeeOther, armRec.Code)
+	r.Equal("/?environment=app-1&tab=resilience", armRec.Header().Get("Location"))
+	stillRun, _ := svc.resilienceRun("example", time.Now())
+	r.False(stillRun.active(), "arming a custom one-shot fault should disarm active resilience scenarios")
+	r.True(svc.peekArmedFaults("example").active())
+
+	trafficRec := httptest.NewRecorder()
+	svc.routes().ServeHTTP(trafficRec, httptest.NewRequest(http.MethodGet, "/traffic?environment=app-1", nil))
+	r.Equal(http.StatusOK, trafficRec.Code)
+	trafficBody := trafficRec.Body.String()
+	r.Contains(trafficBody, "Fault armed")
+	r.Contains(trafficBody, "invalid_grant")
+	r.Contains(trafficBody, `action="/inspect/faults/example/disarm"`)
+	r.Contains(trafficBody, `name="return_to" value="/traffic?environment=app-1"`)
+
+	disarmReq := httptest.NewRequest(http.MethodPost, "/inspect/faults/example/disarm", strings.NewReader(url.Values{
+		"return_to": {"/traffic?environment=app-1"},
+	}.Encode()))
+	disarmReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	disarmRec := httptest.NewRecorder()
+	svc.routes().ServeHTTP(disarmRec, disarmReq)
+	r.Equal(http.StatusSeeOther, disarmRec.Code)
+	r.Equal("/traffic?environment=app-1", disarmRec.Header().Get("Location"))
+	r.False(svc.peekArmedFaults("example").active())
 }

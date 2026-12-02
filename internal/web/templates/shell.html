@@ -1,0 +1,145 @@
+{{define "shell-topbar"}}
+  <header class="topbar">
+    <a class="brand" href="{{.UsersURL}}">
+      <img class="brand-glyph" src="/assets/app-icon.png" alt="">
+      <span class="brand-text">scimtest</span>
+      <span class="sr-only">SCIM Control Surface</span>
+    </a>
+    <form class="environment-context" method="get" action="{{.SwitchAction}}">
+      {{if eq .SwitchAction "/"}}<input type="hidden" name="tab" value="{{.Tab}}">{{end}}
+      <label for="environment-selector">Active environment</label>
+      <select id="environment-selector" name="environment" onchange="this.form.submit()" {{if not .Environments}}disabled{{end}}>
+        {{range .Environments}}<option value="{{.ID}}" {{if eq .ID $.ActiveEnvironment.ID}}selected{{end}}>{{.Name}}</option>{{else}}<option>No environments</option>{{end}}
+      </select>
+    </form>
+    {{template "update-control" .Update}}
+    {{template "github-account" .GitHubAccount}}
+  </header>
+{{end}}
+
+{{define "shell-sidebar"}}
+    <aside class="sidebar">
+      {{if .ActiveEnvironment.ID}}<nav class="side-section" aria-label="Active environment">
+        <div class="side-label">{{.ActiveEnvironment.Name}}</div>
+        <a class="side-item {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "users")}}active{{end}}" href="{{.UsersURL}}" {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "users")}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="6" r="2.6"/><path d="M3 14c0-2.4 2.2-4 5-4s5 1.6 5 4"/></svg>
+          </span>
+          Users
+          <span class="badge {{if and .SCIMEnabled .Stats.DirtyUsers}}dirty{{end}}" {{if and .SCIMEnabled .Stats.DirtyUsers}}aria-label="{{.Stats.Users}} users, {{.Stats.DirtyUsers}} pending SCIM sync"{{end}}>{{.Stats.Users}}{{if and .SCIMEnabled .Stats.DirtyUsers}}·{{.Stats.DirtyUsers}}{{end}}</span>
+        </a>
+        <a class="side-item {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "groups")}}active{{end}}" href="{{.GroupsURL}}" {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "groups")}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.2"/><circle cx="11" cy="6" r="1.9"/><path d="M1.5 13c0-2 1.6-3.2 3.5-3.2s3.5 1.2 3.5 3.2"/><path d="M9 13c0-1.4 1-2.4 2.5-2.4s2.5 1 2.5 2.4"/></svg>
+          </span>
+          Groups
+          <span class="badge {{if and .SCIMEnabled .Stats.DirtyGroups}}dirty{{end}}" {{if and .SCIMEnabled .Stats.DirtyGroups}}aria-label="{{.Stats.Groups}} groups, {{.Stats.DirtyGroups}} pending SCIM sync"{{end}}>{{.Stats.Groups}}{{if and .SCIMEnabled .Stats.DirtyGroups}}·{{.Stats.DirtyGroups}}{{end}}</span>
+        </a>
+        {{if .HasOIDC}}<a class="side-item {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "oidc-inspector")}}active{{end}}" href="{{.OIDCInspectorURL}}" {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "oidc-inspector")}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11v7h-11z"/><path d="M5 7h6M5 9h4"/></svg>
+          </span>
+          OIDC Inspector
+        </a>{{end}}
+        {{if .HasSAML}}<a class="side-item {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "saml-inspector")}}active{{end}}" href="{{.SAMLInspectorURL}}" {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "saml-inspector")}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.5h7l3 3v8H3z"/><path d="M9.5 2.5V6H13M5.5 9h5M5.5 11h3.5"/></svg>
+          </span>
+          SAML Inspector
+        </a>{{end}}
+        {{if .HasIDP}}<a class="side-item {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "resilience")}}active{{end}}" href="{{.ResilienceURL}}" {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "resilience")}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5 13 3.5v3.8c0 3.1-2 5.7-5 7.2-3-1.5-5-4.1-5-7.2V3.5z"/><path d="m8.8 4.7-2.6 3h2.2l-1.2 3.6 2.8-4H7.8z"/></svg>
+          </span>
+          Fault Injection
+          {{if .AnyFaultArmed}}<span class="badge armed">Armed</span>{{end}}
+        </a>{{end}}
+        <a class="side-item {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "lifecycle")}}active{{end}}" href="{{.LifecycleURL}}" {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "lifecycle")}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="5.5" r="2.2"/><path d="M1.5 13c0-2.1 1.5-3.4 3.5-3.4"/><path d="M9 5h5.5M12 2.5 14.5 5 12 7.5"/><path d="M14.5 11H9M11.5 8.5 9 11l2.5 2.5"/></svg>
+          </span>
+          Lifecycle
+        </a>
+        <a class="side-item {{if .SettingsOpen}}active{{end}}" href="{{.EnvironmentSettingsURL}}" {{if .SettingsOpen}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M5.5 6h5M5.5 8.5h5"/></svg>
+          </span>
+          Set up this environment
+        </a>
+        <a class="side-item {{if .ToolsOpen}}active{{end}}" href="{{.ToolsURL}}" {{if .ToolsOpen}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13l4-4"/><path d="M9.5 3.5l3 3"/><path d="M8 5l3 3"/><path d="M10.5 2.5l3 3-6.5 6.5-3 1 1-3z"/></svg>
+          </span>
+          Bulk tools
+        </a>
+      </nav>{{end}}
+
+      <nav class="side-section" aria-label="Global settings">
+        <div class="side-label">Global</div>
+        <a class="side-item {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "apps")}}active{{end}}" href="{{.AppsURL}}" {{if and (not .SettingsOpen) (not .ToolsOpen) (eq .Tab "apps")}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M5.5 6h5M5.5 8.5h5"/></svg>
+          </span>
+          Environments
+          <span class="badge">{{.Stats.Apps}}</span>
+        </a>
+        <a class="side-item" href="{{.ConfigURL}}">
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M14.5 8h-2M3.5 8h-2M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4M12.6 12.6l-1.4-1.4M4.8 4.8L3.4 3.4"/></svg>
+          </span>
+          IDP &amp; tunnel
+        </a>
+        <a class="side-item {{if eq .Tab "traffic"}}active{{end}}" href="/traffic" {{if eq .Tab "traffic"}}aria-current="page"{{end}}>
+          <span class="icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h3l2-4 2 8 2-4h3"/></svg>
+          </span>
+          Traffic
+        </a>
+      </nav>
+    </aside>
+{{end}}
+
+{{define "shell-fault-banner"}}
+      {{if .ArmedFaultBanner}}
+      <div class="fault-banner" role="alert">
+        <div class="fault-banner-copy">
+          <span class="badge armed">Fault armed</span>
+          <span>{{.ArmedFaultBanner.Summary}}</span>
+        </div>
+        <div class="fault-banner-actions">
+          <a class="btn btn-sm" href="{{.ArmedFaultBanner.ConfigureURL}}">Fault Injection</a>
+          <form method="post" action="{{.ArmedFaultBanner.DisarmURL}}">
+            {{if .ArmedFaultBanner.ReturnTab}}<input type="hidden" name="return_tab" value="{{.ArmedFaultBanner.ReturnTab}}">{{end}}
+            {{if .ArmedFaultBanner.ReturnTo}}<input type="hidden" name="return_to" value="{{.ArmedFaultBanner.ReturnTo}}">{{end}}
+            <button class="btn btn-sm" type="submit">Disarm</button>
+          </form>
+        </div>
+      </div>
+      {{end}}
+{{end}}
+
+{{define "shell-footer"}}
+  <footer class="footer">
+    <span class="ok">scimtest</span>
+    <span class="footer-env">
+      {{if .ActiveEnvironment.ID}}
+        <strong>{{.ActiveEnvironment.Name}}</strong>
+        {{if .ActiveProtocols}}<span class="footer-sep">·</span><span>{{.ActiveProtocols}}</span>{{else}}<span class="footer-sep">·</span><a href="{{.EnvironmentSettingsURL}}">No protocols configured</a>{{end}}
+      {{else}}
+        <span>No active environment</span>
+      {{end}}
+    </span>
+    {{if .AnyFaultArmed}}
+    <a class="footer-pill is-warning" href="{{.ResilienceURL}}">Faults: Armed</a>
+    {{end}}
+    {{if .TunnelLabel}}
+    <a class="footer-pill {{.TunnelClass}}" href="{{.ConfigURL}}">{{.TunnelLabel}}</a>
+    {{end}}
+    <span class="footer-meta">
+      {{if and .SCIMEnabled .ActiveEnvironment.SCIMBaseURL}}<span>SCIM: <span class="mono">{{.ActiveEnvironment.SCIMBaseURL}}</span></span><span class="footer-sep">·</span>{{end}}
+      <span>IDP base: <span class="mono">{{.IDPBaseURL}}</span></span>
+      {{if .IDPBaseURL}}<button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-value="{{.IDPBaseURL}}" aria-label="Copy IDP base URL" title="Copy IDP base URL">Copy</button>{{end}}
+    </span>
+  </footer>
+  <div class="sr-only" aria-live="polite" data-copy-status></div>
+{{end}}

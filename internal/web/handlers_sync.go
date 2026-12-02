@@ -79,7 +79,7 @@ func (a *webApp) startPushRequest(w http.ResponseWriter, r *http.Request, resour
 		writeJSONStatus(w, status, job)
 		return
 	}
-	redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: "pushing " + label})
+	redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), nil), flashMessage{Kind: "success", Message: "pushing " + label})
 }
 
 func (a *webApp) startSyncRequest(w http.ResponseWriter, r *http.Request, kind string) {
@@ -114,7 +114,7 @@ func (a *webApp) startSyncRequest(w http.ResponseWriter, r *http.Request, kind s
 		return
 	}
 
-	redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: kind + " started"})
+	redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), nil), flashMessage{Kind: "success", Message: kind + " started"})
 }
 
 // handleSyncPlan reports what the next sync would do without touching the
@@ -528,13 +528,13 @@ func (a *webApp) previewImport(w http.ResponseWriter, r *http.Request, tab strin
 		if len(result.Traces) > 0 && projected.Config.AutoOpenSyncTrace {
 			setShowTraceCookie(w)
 		}
-		redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "error", Message: result.Fatal.Error()})
+		redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), nil), flashMessage{Kind: "error", Message: result.Fatal.Error()})
 		return
 	}
 	added, updated, removed := importChangeCounts(projected, result.State)
 	a.storeImportPreview(appID, importPreview{State: result.State, Traces: result.Traces, Status: result.Status, Added: added, Updated: updated, Removed: removed, BaselineDigest: baselineDigest, CreatedAt: time.Now()})
 	message := fmt.Sprintf("import preview: %d added, %d updated, %d removed", added, updated, removed)
-	redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: message})
+	redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), nil), flashMessage{Kind: "success", Message: message})
 }
 
 func (a *webApp) applyImport(w http.ResponseWriter, r *http.Request, tab string) {
@@ -587,7 +587,7 @@ func (a *webApp) applyImport(w http.ResponseWriter, r *http.Request, tab string)
 	if preview.State.Config.AutoOpenSyncTrace {
 		setShowTraceCookie(w)
 	}
-	redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: preview.Status + "; undo snapshot saved"})
+	redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), nil), flashMessage{Kind: "success", Message: preview.Status + "; undo snapshot saved"})
 }
 
 func importPreviewBaselineDigest(state appState, appID string) ([sha256.Size]byte, error) {
@@ -717,5 +717,5 @@ func (a *webApp) handleReset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	message := fmt.Sprintf("reset sync status for %d users and %d groups", resetUsers, resetGroups)
-	redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: message})
+	redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), nil), flashMessage{Kind: "success", Message: message})
 }

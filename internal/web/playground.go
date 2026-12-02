@@ -36,6 +36,41 @@ func (a *webApp) playgroundCallbackURI(slug string) string {
 // state, nonce, and (for public clients) a PKCE pair, remembers them in a
 // short-lived cookie, and redirects to this IDP's own authorize endpoint with
 // the playground callback as the redirect URI.
+func (a *webApp) buildPlaygroundShell(r *http.Request, foundApp app) shellView {
+	globalState, err := loadState()
+	if err != nil {
+		return shellView{
+			Tab:               "oidc-inspector",
+			SwitchAction:      "/",
+			ActiveEnvironment: foundApp,
+			GitHubAccount:     a.githubAccountView(),
+			Update:            a.updateView(),
+		}
+	}
+	state, err := loadStateForApp(foundApp.ID)
+	if err != nil {
+		state = globalState
+	}
+	if projected, projErr := stateForApp(state, foundApp.ID); projErr == nil {
+		state = projected
+	}
+	return a.buildShellView(r, globalState, state, foundApp, "oidc-inspector", "/", r.URL.RequestURI())
+}
+
+func (a *webApp) renderPlaygroundConfigError(w http.ResponseWriter, r *http.Request, foundApp app, status int, message string) {
+	result := playgroundResult{
+		shellView:    a.buildPlaygroundShell(r, foundApp),
+		App:          foundApp,
+		Error:        message,
+		InspectorURL: "/inspect/oidc/" + url.PathEscape(foundApp.Slug),
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if err := pageTemplate.ExecuteTemplate(w, "oidc-playground.html", result); err != nil {
+		http.Error(w, message, status)
+	}
+}
+
 func (a *webApp) handleOIDCPlayground(w http.ResponseWriter, r *http.Request) {
 	_, foundApp, ok := appForProtocol(w, r, supportsOIDC)
 	if !ok {
@@ -44,16 +79,16 @@ func (a *webApp) handleOIDCPlayground(w http.ResponseWriter, r *http.Request) {
 	// The playground supplies its own callback, so registered redirect URIs
 	// are not required; only credentials the token exchange needs are.
 	if strings.TrimSpace(foundApp.OIDCClientID) == "" {
-		http.Error(w, "set an OIDC client ID for this environment before using the playground", http.StatusBadRequest)
+		a.renderPlaygroundConfigError(w, r, foundApp, http.StatusBadRequest, "set an OIDC client ID for this environment before using the playground")
 		return
 	}
 	if !foundApp.OIDCPublicClient && strings.TrimSpace(foundApp.OIDCClientSecret) == "" {
-		http.Error(w, "set an OIDC client secret for this environment before using the playground", http.StatusBadRequest)
+		a.renderPlaygroundConfigError(w, r, foundApp, http.StatusBadRequest, "set an OIDC client secret for this environment before using the playground")
 		return
 	}
 	callback := a.playgroundCallbackURI(foundApp.Slug)
 	if callback == "" {
-		http.Error(w, "playground is unavailable: admin host is not initialized", http.StatusServiceUnavailable)
+		a.renderPlaygroundConfigError(w, r, foundApp, http.StatusServiceUnavailable, "playground is unavailable: admin host is not initialized")
 		return
 	}
 
@@ -114,6 +149,7 @@ func (a *webApp) playgroundIssuer(foundApp app) string {
 }
 
 type playgroundResult struct {
+	shellView
 	App           app
 	Error         string
 	AuthorizeCode string
@@ -126,8 +162,6 @@ type playgroundResult struct {
 	RefreshToken  string
 	UserinfoBody  string
 	InspectorURL  string
-	GitHubAccount githubAccountView
-	Update        updateView
 
 	// Refreshed marks a page produced by redeeming a refresh token.
 	Refreshed             bool
@@ -149,10 +183,9 @@ func (a *webApp) handleOIDCPlaygroundCallback(w http.ResponseWriter, r *http.Req
 		return
 	}
 	result := playgroundResult{
-		App:           foundApp,
-		InspectorURL:  "/inspect/oidc/" + url.PathEscape(foundApp.Slug),
-		GitHubAccount: a.githubAccountView(),
-		Update:        a.updateView(),
+		shellView:    a.buildPlaygroundShell(r, foundApp),
+		App:          foundApp,
+		InspectorURL: "/inspect/oidc/" + url.PathEscape(foundApp.Slug),
 	}
 
 	render := func() {
@@ -218,10 +251,9 @@ func (a *webApp) handleOIDCPlaygroundRefresh(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	result := playgroundResult{
+		shellView:      a.buildPlaygroundShell(r, foundApp),
 		App:            foundApp,
 		InspectorURL:   "/inspect/oidc/" + url.PathEscape(foundApp.Slug),
-		GitHubAccount:  a.githubAccountView(),
-		Update:         a.updateView(),
 		Refreshed:      true,
 		RequestedScope: strings.TrimSpace(r.PostFormValue("scope")),
 	}

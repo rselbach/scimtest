@@ -6,100 +6,131 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OIDC playground · {{.App.Name}} · scimtest</title>
   <link rel="stylesheet" href="/assets/app.css?v=wizard">
-  <link rel="stylesheet" href="/assets/macos.css?v=1">
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="/?tab=apps"><img class="brand-glyph" src="/assets/app-icon.png" alt="">scimtest</a>
-    {{template "update-control" .Update}}
-    {{template "github-account" .GitHubAccount}}
-  </header>
-  <main class="content inspector-page">
-    <div class="page-heading">
-      <div>
-        <h1>OIDC playground</h1>
-        <p>{{.App.Name}} — built-in relying party</p>
-      </div>
-      <div>
-        <a class="btn" href="{{.InspectorURL}}/playground">Run again</a>
-        <a class="btn" href="{{.InspectorURL}}">Flow inspector</a>
-      </div>
-    </div>
-    {{if .Error}}
-    <section class="card card-empty">
-      <div class="h">Flow did not complete</div>
-      <p>{{.Error}}</p>
-    </section>
-    {{else}}
-    {{if .Refreshed}}
-    <section class="card inspector-card">
-      <h2>Refresh request</h2>
-      <dl class="inspector-details">
-        <div><dt>Grant type</dt><dd class="mono">refresh_token</dd></div>
-        <div><dt>Scope</dt><dd class="mono">{{if .RequestedScope}}{{.RequestedScope}}{{else}}original grant{{end}}</dd></div>
-      </dl>
-    </section>
-    {{else}}
-    <section class="card inspector-card">
-      <h2>Authorization response</h2>
-      <dl class="inspector-details">
-        <div><dt>Code</dt><dd class="mono">{{.AuthorizeCode}}</dd></div>
-        <div><dt>State echoed</dt><dd>{{if .State}}Yes{{else}}No{{end}}</dd></div>
-      </dl>
-    </section>
-    {{end}}
-    <section class="card inspector-card">
-      <h2>Token response <span class="hint">{{.TokenStatus}}</span></h2>
-      <pre class="inspector-payload">{{.TokenBody}}</pre>
-    </section>
-    {{if .IDTokenClaims}}
-    <section class="card inspector-card">
-      <h2>Decoded ID token</h2>
-      <h3>Header</h3>
-      <pre class="inspector-payload">{{.IDTokenHeader}}</pre>
-      <h3>Claims</h3>
-      <pre class="inspector-payload">{{.IDTokenClaims}}</pre>
-      {{if .PreviousIDTokenClaims}}
-      <details>
-        <summary>Claims before this refresh</summary>
-        <pre class="inspector-payload">{{.PreviousIDTokenClaims}}</pre>
-      </details>
+  {{template "shell-topbar" .}}
+  <div class="app">
+    {{template "shell-sidebar" .}}
+    <main class="content inspector-page">
+      {{template "shell-fault-banner" .}}
+      <header class="page-header">
+        <div class="page-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="14" height="10" rx="2"/><path d="M6.5 9h7M6.5 12h4.5"/></svg>
+        </div>
+        <div class="page-header-text">
+          <h1>OIDC playground</h1>
+          <p class="lede">{{.App.Name}} — built-in relying party</p>
+        </div>
+        <div class="actions">
+          <a class="btn btn-primary" href="{{.InspectorURL}}/playground">Run again</a>
+          <a class="btn" href="{{.OIDCInspectorURL}}">Flow inspector</a>
+          <a class="btn" href="{{.ResilienceURL}}">Fault Injection</a>
+          <a class="btn" href="/traffic">Traffic</a>
+        </div>
+      </header>
+      {{if .Error}}
+      <section class="card card-empty">
+        <div class="h">Flow did not complete</div>
+        <p>{{.Error}}</p>
+        <div class="card-empty-actions">
+          <a class="btn btn-primary" href="{{.EnvironmentSettingsURL}}">Set up OIDC</a>
+          <a class="btn" href="{{.OIDCInspectorURL}}">Flow inspector</a>
+        </div>
+      </section>
+      {{else}}
+      {{if .Refreshed}}
+      <section class="card inspector-card">
+        <h2>Refresh request</h2>
+        <dl class="inspector-details">
+          <div><dt>Grant type</dt><dd class="mono">refresh_token</dd></div>
+          <div><dt>Scope</dt><dd class="mono">{{if .RequestedScope}}{{.RequestedScope}}{{else}}original grant{{end}}</dd></div>
+        </dl>
+      </section>
+      {{else}}
+      <section class="card inspector-card">
+        <h2>Authorization response</h2>
+        <dl class="inspector-details">
+          <div><dt>Code</dt><dd class="mono">{{.AuthorizeCode}}</dd></div>
+          <div><dt>State echoed</dt><dd>{{if .State}}Yes{{else}}No{{end}}</dd></div>
+        </dl>
+      </section>
       {{end}}
-      {{if .IDToken}}
-      <h3>Raw (compact)</h3>
-      <pre class="inspector-payload">{{.IDToken}}</pre>
+      <section class="card inspector-card">
+        <div class="payload-head">
+          <h2>Token response <span class="hint">{{.TokenStatus}}</span></h2>
+          <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy token response" title="Copy token response">Copy</button>
+        </div>
+        <pre class="inspector-payload">{{.TokenBody}}</pre>
+      </section>
+      {{if .IDTokenClaims}}
+      <section class="card inspector-card">
+        <h2>Decoded ID token</h2>
+        <div class="payload-head">
+          <h3>Header</h3>
+          <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy ID token header" title="Copy ID token header">Copy</button>
+        </div>
+        <pre class="inspector-payload">{{.IDTokenHeader}}</pre>
+        <div class="payload-head">
+          <h3>Claims</h3>
+          <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy ID token claims" title="Copy ID token claims">Copy</button>
+        </div>
+        <pre class="inspector-payload">{{.IDTokenClaims}}</pre>
+        {{if .PreviousIDTokenClaims}}
+        <details>
+          <summary>Claims before this refresh</summary>
+          <pre class="inspector-payload">{{.PreviousIDTokenClaims}}</pre>
+        </details>
+        {{end}}
+        {{if .IDToken}}
+        <div class="payload-head">
+          <h3>Raw (compact)</h3>
+          <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy raw ID token" title="Copy raw ID token">Copy</button>
+        </div>
+        <pre class="inspector-payload">{{.IDToken}}</pre>
+        {{end}}
+      </section>
       {{end}}
-    </section>
-    {{end}}
-    {{if .AccessTokenClaims}}
-    <section class="card inspector-card">
-      <h2>Decoded access token</h2>
-      <h3>Header</h3>
-      <pre class="inspector-payload">{{.AccessTokenHeader}}</pre>
-      <h3>Claims</h3>
-      <pre class="inspector-payload">{{.AccessTokenClaims}}</pre>
-    </section>
-    {{end}}
-    {{if .UserinfoBody}}
-    <section class="card inspector-card">
-      <h2>Userinfo</h2>
-      <pre class="inspector-payload">{{.UserinfoBody}}</pre>
-    </section>
-    {{end}}
-    {{if .RefreshToken}}
-    <section class="card inspector-card">
-      <h2>Refresh tokens</h2>
-      <p class="hint">Redeems the refresh token above. The response carries a replacement, and the old token stops working. Leave scope empty to keep the original grant, or name a subset to narrow it.</p>
-      <form method="post" action="{{.InspectorURL}}/playground/refresh" class="form-grid">
-        <input type="hidden" name="refresh_token" value="{{.RefreshToken}}">
-        <input type="hidden" name="previous_id_token" value="{{.IDToken}}">
-        <label class="field"><span class="label">Scope</span><input name="scope" placeholder="openid email" autocomplete="off"></label>
-        <div class="form-actions"><button class="btn btn-primary" type="submit">Refresh tokens</button></div>
-      </form>
-    </section>
-    {{end}}
-    {{end}}
-  </main>
+      {{if .AccessTokenClaims}}
+      <section class="card inspector-card">
+        <h2>Decoded access token</h2>
+        <div class="payload-head">
+          <h3>Header</h3>
+          <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy access token header" title="Copy access token header">Copy</button>
+        </div>
+        <pre class="inspector-payload">{{.AccessTokenHeader}}</pre>
+        <div class="payload-head">
+          <h3>Claims</h3>
+          <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy access token claims" title="Copy access token claims">Copy</button>
+        </div>
+        <pre class="inspector-payload">{{.AccessTokenClaims}}</pre>
+      </section>
+      {{end}}
+      {{if .UserinfoBody}}
+      <section class="card inspector-card">
+        <div class="payload-head">
+          <h2>Userinfo</h2>
+          <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy userinfo" title="Copy userinfo">Copy</button>
+        </div>
+        <pre class="inspector-payload">{{.UserinfoBody}}</pre>
+      </section>
+      {{end}}
+      {{if .RefreshToken}}
+      <section class="card inspector-card">
+        <h2>Refresh tokens</h2>
+        <p class="hint">Redeems the refresh token above. The response carries a replacement, and the old token stops working. Leave scope empty to keep the original grant, or name a subset to narrow it.</p>
+        <form method="post" action="{{.InspectorURL}}/playground/refresh" class="form-grid">
+          <input type="hidden" name="refresh_token" value="{{.RefreshToken}}">
+          <input type="hidden" name="previous_id_token" value="{{.IDToken}}">
+          <label class="field"><span class="label">Scope</span><input name="scope" placeholder="openid email" autocomplete="off"></label>
+          <div class="form-actions"><button class="btn btn-primary" type="submit">Refresh tokens</button></div>
+        </form>
+      </section>
+      {{end}}
+      {{end}}
+    </main>
+  </div>
+  {{template "shell-footer" .}}
+  <script src="/assets/app.js?v=wizard"></script>
 </body>
 </html>
 {{end}}

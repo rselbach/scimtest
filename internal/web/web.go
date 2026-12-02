@@ -440,62 +440,40 @@ type toolsFormView struct {
 }
 
 type pageData struct {
-	Tab                    string
-	Flash                  flashMessage
-	Stats                  statsView
-	Users                  []userRowView
-	Groups                 []groupRowView
-	Apps                   []appRowView
-	Pagination             *paginationView
-	Errors                 []syncErrorView
-	BaseURL                string
-	IDPBaseURL             string
-	SCIMEnabled            bool
-	UsersURL               string
-	GroupsURL              string
-	AppsURL                string
-	ResilienceURL          string
-	LifecycleURL           string
-	OIDCInspectorURL       string
-	SAMLInspectorURL       string
-	EnvironmentSettingsURL string
-	NewUserURL             string
-	NewGroupURL            string
-	NewAppURL              string
-	ConfigURL              string
-	ToolsURL               string
-	TraceURL               string
-	TraceCloseURL          string
-	ShowTrace              bool
-	HasTrace               bool
-	TraceContent           string
-	History                *historyView
-	UserForm               *userFormView
-	GroupForm              *groupFormView
-	AppForm                *appFormView
-	ConfigForm             *configFormView
-	ToolsForm              *toolsFormView
-	SyncJob                *syncJobSnapshot
-	SyncPlanCount          int
-	SyncPlanTitle          string
-	ImportPreview          *importPreviewView
-	ShowSetupGuide         bool
-	HasLocalUsers          bool
-	HasApps                bool
-	HasIDP                 bool
-	HasOIDC                bool
-	HasSAML                bool
-	ResilienceActive       bool
-	Resilience             *resiliencePageData
-	Lifecycle              *lifecyclePageData
-	OIDCInspector          *oidcInspectorPageData
-	SAMLInspector          *samlInspectorPageData
-	HasSCIMEnvironments    bool
-	FormError              string
-	Environments           []app
-	ActiveEnvironment      app
-	GitHubAccount          githubAccountView
-	Update                 updateView
+	shellView
+	Flash               flashMessage
+	Users               []userRowView
+	Groups              []groupRowView
+	Apps                []appRowView
+	Pagination          *paginationView
+	Errors              []syncErrorView
+	NewUserURL          string
+	NewGroupURL         string
+	NewAppURL           string
+	TraceURL            string
+	TraceCloseURL       string
+	ShowTrace           bool
+	HasTrace            bool
+	TraceContent        string
+	History             *historyView
+	UserForm            *userFormView
+	GroupForm           *groupFormView
+	AppForm             *appFormView
+	ConfigForm          *configFormView
+	ToolsForm           *toolsFormView
+	SyncJob             *syncJobSnapshot
+	SyncPlanCount       int
+	SyncPlanTitle       string
+	ImportPreview       *importPreviewView
+	ShowSetupGuide      bool
+	HasLocalUsers       bool
+	HasApps             bool
+	Resilience          *resiliencePageData
+	Lifecycle           *lifecyclePageData
+	OIDCInspector       *oidcInspectorPageData
+	SAMLInspector       *samlInspectorPageData
+	HasSCIMEnvironments bool
+	FormError           string
 }
 
 type RunOptions struct {
@@ -1158,7 +1136,27 @@ func (a *webApp) handleIndex(w http.ResponseWriter, r *http.Request) {
 		state.Config.SCIMDisabled = true
 	}
 
-	tab := normalizedTab(r.URL.Query().Get("tab"))
+	rawTab := strings.TrimSpace(r.URL.Query().Get("tab"))
+	tab := normalizedTab(rawTab)
+	modal := r.URL.Query().Get("modal")
+	showTrace := r.URL.Query().Get("showTrace") == "1"
+	switch rawTab {
+	case "settings":
+		if modal == "" && activeEnvironment.ID != "" {
+			tab = "apps"
+			modal = "app"
+		}
+	case "tools":
+		if modal == "" {
+			tab = "users"
+			modal = "tools"
+		}
+	case "trace":
+		showTrace = true
+	}
+	if activeEnvironment.ID != "" && tab == "resilience" && !supportsAnyIDP(activeEnvironment) {
+		tab = "users"
+	}
 	page := requestPage(r.URL.Query().Get("page"))
 	pageSize := requestPageSize(r.URL.Query().Get("pageSize"))
 	search := searchQuery(r.URL.Query().Get("q"))
@@ -1171,7 +1169,6 @@ func (a *webApp) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if flash.Message == "" {
 		flash = a.updatedFlash()
 	}
-	showTrace := r.URL.Query().Get("showTrace") == "1"
 	if consumeShowTrace(w, r) {
 		showTrace = true
 	}
@@ -1196,54 +1193,32 @@ func (a *webApp) handleIndex(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 
-	stats := buildStats(state)
-	stats.Apps = len(globalState.Apps)
+	shell := a.buildShellView(r, globalState, state, activeEnvironment, tab, "/", r.URL.RequestURI())
+	shell.EnvironmentSettingsURL = dashboardURLWithDirectory(tab, page, pageSize, search, statusFilter, sortOrder, map[string]string{"modal": "app", "id": environmentID})
+	shell.ConfigURL = dashboardURLWithDirectory(tab, page, pageSize, search, statusFilter, sortOrder, map[string]string{"modal": "config"})
+	shell.ToolsURL = dashboardURLWithDirectory(tab, page, pageSize, search, statusFilter, sortOrder, map[string]string{"modal": "tools"})
 	data := pageData{
-		Tab:                    tab,
-		Flash:                  flash,
-		Stats:                  stats,
-		Users:                  users,
-		Groups:                 groups,
-		Apps:                   buildAppRows(globalState, environmentID, a.effectiveIDPBaseURL(r, state)),
-		Pagination:             pagination,
-		Errors:                 buildErrorList(state, tab, page, pageSize, search, statusFilter, sortOrder),
-		BaseURL:                configuredBaseURL(state.Config.BaseURL),
-		IDPBaseURL:             a.effectiveIDPBaseURL(r, state),
-		SCIMEnabled:            activeEnvironment.SCIMEnabled,
-		UsersURL:               dashboardURL("users", nil),
-		GroupsURL:              dashboardURL("groups", nil),
-		AppsURL:                dashboardURL("apps", nil),
-		ResilienceURL:          dashboardURL("resilience", nil),
-		LifecycleURL:           dashboardURL("lifecycle", nil),
-		OIDCInspectorURL:       dashboardURL("oidc-inspector", nil),
-		SAMLInspectorURL:       dashboardURL("saml-inspector", nil),
-		EnvironmentSettingsURL: dashboardURL("apps", map[string]string{"modal": "app", "id": environmentID}),
-		NewUserURL:             dashboardURLWithDirectory("users", page, pageSize, search, statusFilter, sortOrder, map[string]string{"modal": "user"}),
-		NewGroupURL:            dashboardURLWithDirectory("groups", page, pageSize, search, statusFilter, sortOrder, map[string]string{"modal": "group"}),
-		NewAppURL:              dashboardURL("apps", map[string]string{"modal": "app"}),
-		ConfigURL:              dashboardURLWithPage(tab, page, pageSize, search, map[string]string{"modal": "config"}),
-		ToolsURL:               dashboardURLWithPage(tab, page, pageSize, search, map[string]string{"modal": "tools"}),
-		TraceURL:               dashboardURLWithPage(tab, page, pageSize, search, map[string]string{"showTrace": "1"}),
-		TraceCloseURL:          dashboardURLWithPage(tab, page, pageSize, search, nil),
-		ShowTrace:              showTrace && a.hasTrace(environmentID),
-		HasTrace:               a.hasTrace(environmentID),
-		TraceContent:           a.traceContent(environmentID),
-		SyncJob:                a.currentSyncJob(environmentID),
-		ImportPreview:          a.importPreviewView(environmentID),
-		ShowSetupGuide:         tab != "resilience" && tab != "lifecycle" && tab != "oidc-inspector" && tab != "saml-inspector" && (len(state.Users) == 0 || len(globalState.Apps) == 0),
-		HasLocalUsers:          len(state.Users) > 0,
-		HasApps:                len(globalState.Apps) > 0,
-		HasIDP:                 activeEnvironment.ID != "" && supportsAnyIDP(activeEnvironment),
-		HasOIDC:                activeEnvironment.ID != "" && supportsOIDC(activeEnvironment),
-		HasSAML:                activeEnvironment.ID != "" && supportsSAML(activeEnvironment),
-		HasSCIMEnvironments:    scimTracksDirectory(state),
-		Environments:           globalState.Apps,
-		ActiveEnvironment:      activeEnvironment,
-		GitHubAccount:          a.githubAccountView(),
-		Update:                 a.updateView(),
-	}
-	if run, found := a.resilienceRun(activeEnvironment.Slug, time.Now()); found {
-		data.ResilienceActive = run.active()
+		shellView:           shell,
+		Flash:               flash,
+		Users:               users,
+		Groups:              groups,
+		Apps:                buildAppRows(globalState, environmentID, shell.IDPBaseURL),
+		Pagination:          pagination,
+		Errors:              buildErrorList(state, tab, page, pageSize, search, statusFilter, sortOrder),
+		NewUserURL:          dashboardURLWithDirectory("users", page, pageSize, search, statusFilter, sortOrder, map[string]string{"modal": "user"}),
+		NewGroupURL:         dashboardURLWithDirectory("groups", page, pageSize, search, statusFilter, sortOrder, map[string]string{"modal": "group"}),
+		NewAppURL:           dashboardURL("apps", map[string]string{"modal": "app"}),
+		TraceURL:            dashboardURLWithDirectory(tab, page, pageSize, search, statusFilter, sortOrder, map[string]string{"showTrace": "1"}),
+		TraceCloseURL:       dashboardURLWithDirectory(tab, page, pageSize, search, statusFilter, sortOrder, nil),
+		ShowTrace:           showTrace && a.hasTrace(environmentID),
+		HasTrace:            a.hasTrace(environmentID),
+		TraceContent:        a.traceContent(environmentID),
+		SyncJob:             a.currentSyncJob(environmentID),
+		ImportPreview:       a.importPreviewView(environmentID),
+		ShowSetupGuide:      tab != "resilience" && tab != "lifecycle" && tab != "oidc-inspector" && tab != "saml-inspector" && (len(state.Users) == 0 || len(globalState.Apps) == 0),
+		HasLocalUsers:       len(state.Users) > 0,
+		HasApps:             len(globalState.Apps) > 0,
+		HasSCIMEnvironments: scimTracksDirectory(state),
 	}
 	if tab == "resilience" && data.HasIDP {
 		data.Resilience = a.buildResiliencePageData(activeEnvironment, strings.TrimSpace(r.URL.Query().Get("error")))
@@ -1293,7 +1268,7 @@ func (a *webApp) handleIndex(w http.ResponseWriter, r *http.Request) {
 		data.History = history
 	}
 
-	switch r.URL.Query().Get("modal") {
+	switch modal {
 	case "user":
 		if form, formErr := buildUserFormView(state, tab, page, pageSize, search, statusFilter, sortOrder, r.URL.Query().Get("id")); formErr == nil {
 			data.UserForm = form
@@ -1304,7 +1279,11 @@ func (a *webApp) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 	case "app":
 		formState := globalState
-		if appID := r.URL.Query().Get("id"); appID != "" {
+		appID := r.URL.Query().Get("id")
+		if appID == "" && rawTab == "settings" {
+			appID = activeEnvironment.ID
+		}
+		if appID != "" {
 			if selectedState, loadErr := loadStateForApp(appID); loadErr == nil {
 				formState = selectedState
 			}
@@ -1316,14 +1295,16 @@ func (a *webApp) handleIndex(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if form, formErr := buildAppFormView(formState, tab, r.URL.Query().Get("id"), data.IDPBaseURL, certificatePEM(key.CertDER)); formErr == nil {
+		if form, formErr := buildAppFormView(formState, tab, page, pageSize, search, statusFilter, sortOrder, appID, data.IDPBaseURL, certificatePEM(key.CertDER)); formErr == nil {
 			form.AllowAnyOIDCRedirectDisabled = a.tunnelPublicURL() != ""
 			data.AppForm = form
+			data.SettingsOpen = appID != "" && appID == activeEnvironment.ID
 		}
 	case "config":
-		data.ConfigForm = a.buildConfigFormView(globalState.Config, tab, page, pageSize, search)
+		data.ConfigForm = a.buildConfigFormView(globalState.Config, tab, page, pageSize, search, statusFilter, sortOrder)
 	case "tools":
-		data.ToolsForm = &toolsFormView{Close: dashboardURLWithPage(tab, page, pageSize, search, nil), Count: "10"}
+		data.ToolsForm = &toolsFormView{Close: dashboardURLWithDirectory(tab, page, pageSize, search, statusFilter, sortOrder, nil), Count: "10"}
+		data.ToolsOpen = true
 	}
 	if draft := a.consumeFormDraft(w, r); draft != nil {
 		applyFormDraft(&data, *draft)
@@ -1368,13 +1349,13 @@ func (a *webApp) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: "config saved"})
+	redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), nil), flashMessage{Kind: "success", Message: "config saved"})
 }
 
 func (a *webApp) handleAutomaticTunnelRetry(w http.ResponseWriter, r *http.Request) {
 	tab := normalizedTab(r.FormValue("tab"))
 	a.retryAutomaticTunnel()
-	redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), map[string]string{"modal": "config"}), flashMessage{})
+	redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), map[string]string{"modal": "config"}), flashMessage{})
 }
 
 func (a *webApp) retryAutomaticTunnel() {
@@ -1716,8 +1697,8 @@ func loadTunnelApplicationIdentity() (*tunnelApplicationIdentity, error) {
 	}, nil
 }
 
-func (a *webApp) buildConfigFormView(cfg config, tab string, page int, pageSize int, search string) *configFormView {
-	closeURL := dashboardURLWithPage(tab, page, pageSize, search, nil)
+func (a *webApp) buildConfigFormView(cfg config, tab string, page int, pageSize int, search string, statusFilter string, sortOrder string) *configFormView {
+	closeURL := dashboardURLWithDirectory(tab, page, pageSize, search, statusFilter, sortOrder, nil)
 	form := &configFormView{
 		Config:               cfg,
 		Close:                closeURL,
@@ -2103,7 +2084,7 @@ func (a *webApp) redirectFormError(w http.ResponseWriter, r *http.Request, tab s
 	if id := values.Get("id"); id != "" {
 		extra["id"] = id
 	}
-	redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), extra), flashMessage{})
+	redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), extra), flashMessage{})
 }
 
 func (a *webApp) consumeFormDraft(w http.ResponseWriter, r *http.Request) *formDraft {
@@ -2134,6 +2115,9 @@ func applyFormDraft(data *pageData, draft formDraft) {
 		data.UserForm.User.Email = values.Get("email")
 		data.UserForm.User.GivenName = values.Get("given_name")
 		data.UserForm.User.FamilyName = values.Get("family_name")
+		if values.Get("active_present") == "on" {
+			data.UserForm.User.Active = values.Get("active") == "on"
+		}
 		data.UserForm.User.EmployeeNumber = values.Get("employee_number")
 		data.UserForm.User.CostCenter = values.Get("cost_center")
 		data.UserForm.User.Organization = values.Get("organization")
@@ -2161,6 +2145,24 @@ func applyFormDraft(data *pageData, draft formDraft) {
 		data.AppForm.App.ID = values.Get("id")
 		data.AppForm.App.Name = values.Get("name")
 		data.AppForm.App.Slug = values.Get("slug")
+		if values.Get("protocol_switches_present") == "true" {
+			var protocols []string
+			if values.Get("oidc_enabled") == "on" {
+				protocols = append(protocols, "oidc")
+			}
+			if values.Get("saml_enabled") == "on" {
+				protocols = append(protocols, "saml")
+			}
+			switch len(protocols) {
+			case 2:
+				data.AppForm.App.Protocol = "both"
+			case 1:
+				data.AppForm.App.Protocol = protocols[0]
+			default:
+				data.AppForm.App.Protocol = "none"
+			}
+			data.AppForm.App.SCIMEnabled = values.Get("scim_enabled") == "on"
+		}
 		data.AppForm.App.OIDCClientID = values.Get("oidc_client_id")
 		data.AppForm.OIDCRedirectURIs = values.Get("oidc_redirect_uris")
 		data.AppForm.App.OIDCRedirectURIs = lines(values.Get("oidc_redirect_uris"))
@@ -2220,7 +2222,7 @@ func (a *webApp) redirectError(w http.ResponseWriter, r *http.Request, tab strin
 		apiError(w, apiMutationStatus(err), err.Error())
 		return
 	}
-	redirectWithFlash(w, r, dashboardURLWithPage(tab, formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "error", Message: err.Error()})
+	redirectWithFlash(w, r, dashboardURLWithDirectory(tab, formPage(r), formPageSize(r), formSearch(r), formStatus(tab, r), formSort(r), nil), flashMessage{Kind: "error", Message: err.Error()})
 }
 
 func (a *webApp) rememberTrace(appID string, traces []syncTraceEntry) {
@@ -2670,6 +2672,9 @@ func managerOptions(users []user, userID string, managerID string) []managerOpti
 		}
 		options = append(options, managerOptionView{ID: u.ID, Label: label, Selected: u.ID == managerID})
 	}
+	slices.SortStableFunc(options, func(a, b managerOptionView) int {
+		return cmp.Compare(strings.ToLower(a.Label), strings.ToLower(b.Label))
+	})
 	return options
 }
 
@@ -2703,11 +2708,20 @@ func buildGroupFormView(state appState, tab string, page int, pageSize int, sear
 			Checked: checked,
 		})
 	}
+	slices.SortStableFunc(form.Members, func(a, b memberOptionView) int {
+		if a.Checked != b.Checked {
+			if a.Checked {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(strings.ToLower(a.Label), strings.ToLower(b.Label))
+	})
 
 	return form, nil
 }
 
-func buildAppFormView(state appState, tab string, id string, baseURL string, certPEM string) (*appFormView, error) {
+func buildAppFormView(state appState, tab string, page int, pageSize int, search string, statusFilter string, sortOrder string, id string, baseURL string, certPEM string) (*appFormView, error) {
 	form := &appFormView{
 		Title:   "Add environment",
 		Section: "overview",
@@ -2723,7 +2737,7 @@ func buildAppFormView(state appState, tab string, id string, baseURL string, cer
 			SAMLAttributeMappings:  defaultSAMLAttributeMappings(),
 		},
 		SAMLCertificatePEM: certPEM,
-		Close:              dashboardURL(tab, nil),
+		Close:              dashboardURLWithDirectory(tab, page, pageSize, search, statusFilter, sortOrder, nil),
 	}
 	if strings.TrimSpace(id) == "" {
 		populateAppFormStatuses(form)
@@ -3038,6 +3052,14 @@ func formSearch(r *http.Request) string {
 	return searchQuery(r.FormValue("q"))
 }
 
+func formStatus(tab string, r *http.Request) string {
+	return normalizedStatusFilter(tab, r.FormValue("status"))
+}
+
+func formSort(r *http.Request) string {
+	return normalizedSortOrder(r.FormValue("sort"))
+}
+
 func requestPageSize(value string) int {
 	pageSize, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil {
@@ -3116,7 +3138,7 @@ func buildPagination(total int, tab string, page int, pageSize int, search strin
 		Summary:         summary,
 		PageSizeOptions: buildPageSizeOptions(pageSize),
 		StatusOptions:   buildStatusOptions(tab, statusFilter, scimDisabled),
-		SortOptions:     buildSortOptions(sortOrder),
+		SortOptions:     buildSortOptions(tab, sortOrder, scimDisabled),
 	}
 	if page > 1 {
 		view.HasPrevious = true
@@ -3152,11 +3174,13 @@ func buildStatusOptions(tab string, selected string, scimDisabled bool) []direct
 	return options
 }
 
-func buildSortOptions(selected string) []directoryOptionView {
+func buildSortOptions(tab string, selected string, scimDisabled bool) []directoryOptionView {
 	options := []directoryOptionView{
 		{Value: "", Label: "Name A–Z"},
 		{Value: "name-desc", Label: "Name Z–A"},
-		{Value: "status", Label: "Status"},
+	}
+	if tab != "groups" || !scimDisabled {
+		options = append(options, directoryOptionView{Value: "status", Label: "Status"})
 	}
 	for i := range options {
 		options[i].Selected = options[i].Value == selected
@@ -3221,20 +3245,11 @@ func scopePageDataURLs(data *pageData, environmentID string) {
 	if environmentID == "" {
 		return
 	}
+	scopeShellURLs(&data.shellView, environmentID)
 	urls := []*string{
-		&data.UsersURL,
-		&data.GroupsURL,
-		&data.AppsURL,
-		&data.ResilienceURL,
-		&data.LifecycleURL,
-		&data.OIDCInspectorURL,
-		&data.SAMLInspectorURL,
-		&data.EnvironmentSettingsURL,
 		&data.NewUserURL,
 		&data.NewGroupURL,
 		&data.NewAppURL,
-		&data.ConfigURL,
-		&data.ToolsURL,
 		&data.TraceURL,
 		&data.TraceCloseURL,
 	}

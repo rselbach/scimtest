@@ -1,7 +1,11 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -51,6 +55,79 @@ func (t *trafficLog) clear() {
 	t.totalBytes = 0
 }
 
+type trafficEntryView struct {
+	Key         string
+	Time        string
+	Method      string
+	Path        string
+	Status      string
+	StatusClass string
+	IsError     bool
+	Protocol    string
+	Raw         string
+}
+
+func parseTrafficEntry(raw string, index int) trafficEntryView {
+	sum := sha256.Sum256([]byte(raw))
+	entry := trafficEntryView{
+		Key:         hex.EncodeToString(sum[:8]) + "-" + strconv.Itoa(index),
+		Protocol:    "HTTP",
+		StatusClass: "synced",
+		Raw:         raw,
+	}
+	lines := strings.Split(raw, "\n")
+	if len(lines) > 0 && strings.HasPrefix(lines[0], "=====") {
+		header := strings.Trim(strings.TrimSpace(lines[0]), "= ")
+		fields := strings.Fields(header)
+		if len(fields) > 0 {
+			if ts, err := time.Parse(time.RFC3339, fields[len(fields)-1]); err == nil {
+				entry.Time = ts.Local().Format("15:04:05")
+			}
+		}
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if entry.Method == "" {
+			for _, method := range []string{"GET ", "POST ", "PUT ", "PATCH ", "DELETE "} {
+				if strings.HasPrefix(trimmed, method) {
+					parts := strings.Fields(trimmed)
+					if len(parts) >= 2 {
+						entry.Method = parts[0]
+						entry.Path = parts[1]
+					}
+					break
+				}
+			}
+		}
+		if entry.Status == "" && strings.HasPrefix(trimmed, "HTTP ") {
+			entry.Status = strings.TrimPrefix(trimmed, "HTTP ")
+			if codeParts := strings.Fields(entry.Status); len(codeParts) > 0 {
+				if code, err := strconv.Atoi(codeParts[0]); err == nil && code >= 400 {
+					entry.IsError = true
+					entry.StatusClass = "error"
+				}
+			}
+		}
+	}
+	lowerPath := strings.ToLower(entry.Path)
+	lowerRaw := strings.ToLower(raw)
+	switch {
+	case strings.Contains(lowerPath, "/oidc/") || strings.Contains(lowerPath, "openid-configuration") || strings.Contains(lowerRaw, "back-channel logout"):
+		entry.Protocol = "OIDC"
+	case strings.Contains(lowerPath, "/saml/") || strings.Contains(lowerRaw, "saml logout"):
+		entry.Protocol = "SAML"
+	case strings.Contains(lowerPath, "/scim/"):
+		entry.Protocol = "SCIM"
+	}
+	if entry.Method == "" {
+		entry.Method = "FLOW"
+	}
+	if entry.Path == "" && len(lines) > 0 {
+		entry.Path = strings.Trim(strings.TrimSpace(lines[0]), "= ")
+	}
+	return entry
+}
+
 func (a *webApp) handleTraffic(w http.ResponseWriter, r *http.Request) {
 	globalState, err := loadState()
 	if err != nil {
@@ -80,33 +157,20 @@ func (a *webApp) handleTraffic(w http.ResponseWriter, r *http.Request) {
 		state.Config.SCIMDisabled = true
 	}
 
-	stats := buildStats(state)
-	stats.Apps = len(globalState.Apps)
-	data := trafficPageData{
-		Entries:                a.traffic.snapshot(),
-		RecordOn:               a.trafficRecordEnabled(),
-		SecretsOn:              a.debugSecretsEnabled(),
-		Stats:                  stats,
-		BaseURL:                configuredBaseURL(state.Config.BaseURL),
-		IDPBaseURL:             a.effectiveIDPBaseURL(r, state),
-		SCIMEnabled:            activeEnvironment.SCIMEnabled,
-		UsersURL:               addEnvironmentToURL(dashboardURL("users", nil), environmentID),
-		GroupsURL:              addEnvironmentToURL(dashboardURL("groups", nil), environmentID),
-		ResilienceURL:          addEnvironmentToURL(dashboardURL("resilience", nil), environmentID),
-		AppsURL:                addEnvironmentToURL(dashboardURL("apps", nil), environmentID),
-		EnvironmentSettingsURL: addEnvironmentToURL(dashboardURL("apps", map[string]string{"modal": "app", "id": environmentID}), environmentID),
-		ConfigURL:              addEnvironmentToURL(dashboardURL("apps", map[string]string{"modal": "config"}), environmentID),
-		ToolsURL:               addEnvironmentToURL(dashboardURL("apps", map[string]string{"modal": "tools"}), environmentID),
-		TraceURL:               addEnvironmentToURL(dashboardURL("users", map[string]string{"showTrace": "1"}), environmentID),
-		HasTrace:               a.hasTrace(environmentID),
-		Environments:           globalState.Apps,
-		ActiveEnvironment:      activeEnvironment,
-		HasIDP:                 supportsAnyIDP(activeEnvironment),
-		GitHubAccount:          a.githubAccountView(),
-		Update:                 a.updateView(),
+	rawEntries := a.traffic.snapshot()
+	entries := make([]trafficEntryView, 0, len(rawEntries))
+	for i, raw := range rawEntries {
+		entries = append(entries, parseTrafficEntry(raw, i))
 	}
-	if run, found := a.resilienceRun(activeEnvironment.Slug, time.Now()); found {
-		data.ResilienceActive = run.active()
+	returnTo := "/traffic"
+	if environmentID != "" {
+		returnTo = "/traffic?environment=" + environmentID
+	}
+	data := trafficPageData{
+		shellView: a.buildShellView(r, globalState, state, activeEnvironment, "traffic", "/traffic", returnTo),
+		Entries:   entries,
+		RecordOn:  a.trafficRecordEnabled(),
+		SecretsOn: a.debugSecretsEnabled(),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := pageTemplate.ExecuteTemplate(w, "traffic.html", data); err != nil {
@@ -115,38 +179,28 @@ func (a *webApp) handleTraffic(w http.ResponseWriter, r *http.Request) {
 }
 
 type trafficPageData struct {
-	Entries                []string
-	RecordOn               bool
-	SecretsOn              bool
-	Stats                  statsView
-	BaseURL                string
-	IDPBaseURL             string
-	SCIMEnabled            bool
-	UsersURL               string
-	GroupsURL              string
-	ResilienceURL          string
-	AppsURL                string
-	EnvironmentSettingsURL string
-	ConfigURL              string
-	ToolsURL               string
-	TraceURL               string
-	HasTrace               bool
-	Environments           []app
-	ActiveEnvironment      app
-	HasIDP                 bool
-	ResilienceActive       bool
-	GitHubAccount          githubAccountView
-	Update                 updateView
+	shellView
+	Entries   []trafficEntryView
+	RecordOn  bool
+	SecretsOn bool
 }
 
 func (a *webApp) handleTrafficSettings(w http.ResponseWriter, r *http.Request) {
 	a.trafficRecord.Store(r.FormValue("record") == "on")
 	// Raw credentials are only ever exposed when recording is also on.
 	a.debugSecrets.Store(r.FormValue("record") == "on" && r.FormValue("record_secrets") == "on")
-	http.Redirect(w, r, "/traffic", http.StatusSeeOther)
+	target := "/traffic"
+	if env := strings.TrimSpace(r.FormValue("environment")); env != "" {
+		target += "?environment=" + env
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func (a *webApp) handleTrafficClear(w http.ResponseWriter, r *http.Request) {
 	a.traffic.clear()
-	http.Redirect(w, r, "/traffic", http.StatusSeeOther)
+	target := "/traffic"
+	if env := strings.TrimSpace(r.FormValue("environment")); env != "" {
+		target += "?environment=" + env
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }

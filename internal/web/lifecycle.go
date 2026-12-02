@@ -931,12 +931,13 @@ func lifecycleStatusLabel(status string) string {
 
 // lifecyclePageData is the Lifecycle tab.
 type lifecyclePageData struct {
-	App     app
-	Error   string
-	Users   []user // users a mover or leaver can pick, active first
-	Groups  []group
-	Runs    []lifecycleRun
-	Running bool // a step is still running, so the page refreshes itself
+	App            app
+	Error          string
+	Users          []user // users a mover or leaver can pick, active first
+	HasActiveUsers bool
+	Groups         []group
+	Runs           []lifecycleRun
+	Running        bool // a step is still running, so the page refreshes itself
 }
 
 func (a *webApp) buildLifecyclePageData(found app, state appState, pageError string) *lifecyclePageData {
@@ -944,6 +945,9 @@ func (a *webApp) buildLifecyclePageData(found app, state appState, pageError str
 	for _, candidate := range state.Users {
 		if !candidate.Deleted {
 			data.Users = append(data.Users, candidate)
+			if candidate.Active {
+				data.HasActiveUsers = true
+			}
 		}
 	}
 	slices.SortStableFunc(data.Users, func(x, y user) int {

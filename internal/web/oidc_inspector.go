@@ -12,16 +12,17 @@ import (
 const maxInspections = 10
 
 type oidcInspection struct {
-	Stage       string
-	ClientID    string
-	User        string
-	RedirectURI string
-	Scope       string
-	PKCE        bool
-	Claims      string
-	IDToken     string
-	Faults      string
-	UpdatedAt   string
+	Stage         string
+	ClientID      string
+	User          string
+	RedirectURI   string
+	Scope         string
+	PKCE          bool
+	Claims        string
+	IDTokenHeader string
+	IDToken       string
+	Faults        string
+	UpdatedAt     string
 }
 
 type oidcInspectorPageData struct {
@@ -46,17 +47,22 @@ func (a *webApp) rememberOIDCInspection(app app, user user, code authCode, stage
 		}
 		claimsJSON = string(encoded)
 	}
+	idTokenHeader := ""
+	if idToken != "" {
+		idTokenHeader, _ = decodeJWTSegments(idToken)
+	}
 	inspection := oidcInspection{
-		Stage:       stage,
-		ClientID:    code.ClientID,
-		User:        userLabel(user),
-		RedirectURI: code.RedirectURI,
-		Scope:       code.Scope,
-		PKCE:        code.CodeChallenge != "",
-		Claims:      claimsJSON,
-		IDToken:     idToken,
-		Faults:      code.Faults.describe(),
-		UpdatedAt:   now.Format(time.RFC3339),
+		Stage:         stage,
+		ClientID:      code.ClientID,
+		User:          userLabel(user),
+		RedirectURI:   code.RedirectURI,
+		Scope:         code.Scope,
+		PKCE:          code.CodeChallenge != "",
+		Claims:        claimsJSON,
+		IDTokenHeader: idTokenHeader,
+		IDToken:       idToken,
+		Faults:        code.Faults.describe(),
+		UpdatedAt:     now.Format(time.RFC3339),
 	}
 
 	a.oidcInspectorMu.Lock()

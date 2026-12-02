@@ -10,14 +10,23 @@
       <div><dt>InResponseTo</dt><dd class="mono">{{if .Inspection.InResponseTo}}{{.Inspection.InResponseTo}}{{else}}Unsolicited{{end}}</dd></div>
       {{if .Inspection.Faults}}<div><dt>Faults applied</dt><dd>{{.Inspection.Faults}}</dd></div>{{end}}
     </dl>
-    <h3>Decoded SAML response</h3>
+    <div class="payload-head">
+      <h3>Decoded SAML response</h3>
+      <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy decoded SAML response" title="Copy decoded SAML response">Copy</button>
+    </div>
     <pre class="inspector-payload">{{.Inspection.ResponseXML}}</pre>
     {{if .Inspection.PlaintextAssertionXML}}
-    <h3>Assertion before encryption</h3>
+    <div class="payload-head">
+      <h3>Assertion before encryption</h3>
+      <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy plaintext assertion" title="Copy plaintext assertion">Copy</button>
+    </div>
     <pre class="inspector-payload">{{.Inspection.PlaintextAssertionXML}}</pre>
     {{end}}
     {{if .Inspection.EncodedResponse}}
-    <h3>Encoded SAMLResponse (base64, as posted)</h3>
+    <div class="payload-head">
+      <h3>Encoded SAMLResponse (base64, as posted)</h3>
+      <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy encoded SAMLResponse" title="Copy encoded SAMLResponse">Copy</button>
+    </div>
     <pre class="inspector-payload">{{.Inspection.EncodedResponse}}</pre>
     {{end}}
   </section>
@@ -26,7 +35,11 @@
     <h2>Previous responses</h2>
     {{range .History}}
     <details>
-      <summary>{{.UpdatedAt}} — {{.User}} — {{.ACSURL}}</summary>
+      <summary>{{.UpdatedAt}} — {{.User}} — {{.ACSURL}}{{if .Faults}} · Faults: {{.Faults}}{{end}}</summary>
+      <div class="payload-head">
+        <h3>Decoded SAML response</h3>
+        <button class="copy-btn copy-btn-inline" type="button" data-copy-button data-copy-target-next aria-label="Copy SAML response" title="Copy SAML response">Copy</button>
+      </div>
       <pre class="inspector-payload">{{.ResponseXML}}</pre>
     </details>
     {{end}}
@@ -36,6 +49,10 @@
   <section class="card card-empty">
     <div class="h">No SAML response recorded</div>
     <p>Run a SAML sign-in for this environment, then return here to inspect the latest signed response.</p>
+    <div class="card-empty-actions">
+      <a class="btn btn-primary" href="/saml/{{.App.Slug}}/sso" target="_blank" rel="noreferrer">Test sign-in</a>
+      <a class="btn" href="/saml/{{.App.Slug}}/metadata" target="_blank" rel="noreferrer">Metadata XML</a>
+    </div>
   </section>
   {{end}}
   {{if .Sessions}}
@@ -91,6 +108,5 @@
   {{end}}
   {{template "signing-keys" .}}
   {{template "flow-activity" .Events}}
-  {{template "fault-help" .}}
 </div>
 {{end}}

@@ -28,6 +28,7 @@
         </div>
         <div class="resilience-run-actions">
           {{if .PlaygroundReady}}<a class="btn btn-primary" href="{{.PlaygroundURL}}">Open built-in RP</a>{{else if .OIDC}}<a class="btn" href="{{.SetupURL}}">Finish OIDC setup</a>{{end}}
+          {{if .SAMLTestURL}}<a class="btn {{if not .PlaygroundReady}}btn-primary{{end}}" href="{{.SAMLTestURL}}" target="_blank" rel="noreferrer">Test SAML sign-in</a>{{end}}
           <form method="post" action="/inspect/resilience/{{.App.Slug}}/disarm">
             <button class="btn" type="submit">Disarm</button>
           </form>
@@ -79,11 +80,13 @@
   </section>
   {{end}}
 
+  {{template "fault-help" .}}
+
   <section class="resilience-inspector-links" aria-label="Protocol debugging">
-    <div><strong>Need individual fault controls?</strong><span>Use a protocol inspector for one-shot clock skew, claim, signature, and error faults.</span></div>
+    <div><strong>Inspect captured flows</strong><span>Check issued tokens, assertions, and hop-by-hop activity after triggering a scenario or fault.</span></div>
     <div>
-      {{if .OIDC}}<a class="btn btn-sm" href="{{.OIDCInspector}}">OIDC inspector</a>{{end}}
-      {{if .SAML}}<a class="btn btn-sm" href="{{.SAMLInspector}}">SAML inspector</a>{{end}}
+      {{if .OIDC}}<a class="btn btn-sm" href="{{.OIDCInspector}}">OIDC Inspector</a>{{end}}
+      {{if .SAML}}<a class="btn btn-sm" href="{{.SAMLInspector}}">SAML Inspector</a>{{end}}
     </div>
   </section>
 </div>

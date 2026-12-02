@@ -2683,8 +2683,8 @@ func TestAutomaticTunnelEnrollmentOpensBrowserAndShowsLink(t *testing.T) {
 	app.handleTunnelEnrollmentRequired(app.tunnel.starting, scimtestclient.Enrollment{URL: value, VerificationCode: "study-group"})
 	r.Equal(value, <-opened)
 	r.Equal("authorizing", app.tunnelState())
-	r.Equal(value, app.buildConfigFormView(config{}, "users", 1, 15, "").TunnelEnrollmentURL)
-	r.Equal("study-group", app.buildConfigFormView(config{}, "users", 1, 15, "").TunnelEnrollmentCode)
+	r.Equal(value, app.buildConfigFormView(config{}, "users", 1, 15, "", "", "").TunnelEnrollmentURL)
+	r.Equal("study-group", app.buildConfigFormView(config{}, "users", 1, 15, "", "", "").TunnelEnrollmentCode)
 
 	disabled := &webApp{
 		tunnelSupported: true,
@@ -3512,13 +3512,16 @@ func TestEnvironmentFormDefaultSubmitIsSave(t *testing.T) {
 	r.Equal(http.StatusOK, rec.Code)
 	body := rec.Body.String()
 
-	// The hidden default submit must precede the Discover formaction button,
-	// otherwise pressing Enter runs discovery and discards form edits.
-	defaultIndex := strings.Index(body, "data-default-submit")
-	discoverIndex := strings.Index(body, "/apps/app-1/discover-scim")
-	r.Positive(defaultIndex)
-	r.Positive(discoverIndex)
-	r.Less(defaultIndex, discoverIndex)
+	// SCIM capability testing uses a non-submit button (type="button") rather
+	// than a competing formaction submit button, so pressing Enter always saves.
+	formStart := strings.Index(body, "data-environment-form")
+	r.Positive(formStart)
+	formEnd := strings.Index(body[formStart:], "</form>")
+	r.Positive(formEnd)
+	formHTML := body[formStart : formStart+formEnd]
+	r.NotContains(formHTML, "/apps/app-1/discover-scim")
+	r.NotContains(formHTML, "formaction=")
+	r.Contains(formHTML, `type="button" data-test-scim`)
 }
 
 func TestRemovingSCIMClearsStoredSettings(t *testing.T) {
@@ -3689,4 +3692,45 @@ func TestReleaseWorkflowSupportsNonPublishingPreview(t *testing.T) {
 	r.Contains(workflow, "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')")
 	r.Contains(workflow, `"$(basename "${dmg_path}")"`)
 	r.Contains(workflow, `"$(basename "${zip_path}")"`)
+}
+
+func TestUserMutationPreservesStatusAndSortParameters(t *testing.T) {
+	r := require.New(t)
+	setTestStateFile(t)
+	r.NoError(saveState(appState{
+		Apps: []app{{ID: "app-1", Name: "Greendale", Slug: "greendale", Protocol: "oidc"}},
+		Users: []user{{
+			ID:         "u-troy",
+			GivenName:  "Troy",
+			FamilyName: "Barnes",
+			Username:   "tbarnes",
+			Email:      "troy@greendale.edu",
+			Active:     true,
+		}},
+	}))
+
+	form := url.Values{
+		"environment": {"app-1"},
+		"tab":         {"users"},
+		"page":        {"1"},
+		"pageSize":    {"15"},
+		"q":           {"troy"},
+		"status":      {"inactive"},
+		"sort":        {"name-desc"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/users/u-troy/toggle-active", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+
+	newTestIDPApp(t).routes().ServeHTTP(rec, req)
+	r.Equal(http.StatusSeeOther, rec.Code)
+
+	location, err := url.Parse(rec.Header().Get("Location"))
+	r.NoError(err)
+	query := location.Query()
+	r.Equal("app-1", query.Get("environment"))
+	r.Equal("users", query.Get("tab"))
+	r.Equal("troy", query.Get("q"))
+	r.Equal("inactive", query.Get("status"))
+	r.Equal("name-desc", query.Get("sort"))
 }

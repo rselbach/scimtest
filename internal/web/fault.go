@@ -306,15 +306,16 @@ func (a *webApp) flowFaults(slug string, protocol string, values url.Values) fau
 func supportsAnyIDP(foundApp app) bool { return supportsOIDC(foundApp) || supportsSAML(foundApp) }
 
 func inspectorReturnPath(r *http.Request, foundApp app) string {
+	if returnTo := safeReturnTo(r.FormValue("return_to")); returnTo != "" {
+		return returnTo
+	}
 	switch r.FormValue("return_tab") {
-	case "oidc-inspector":
-		return dashboardURL("oidc-inspector", map[string]string{"environment": foundApp.ID})
-	case "saml-inspector":
-		return dashboardURL("saml-inspector", map[string]string{"environment": foundApp.ID})
+	case "resilience", "oidc-inspector", "saml-inspector", "users", "groups", "apps", "lifecycle":
+		return dashboardURL(r.FormValue("return_tab"), map[string]string{"environment": foundApp.ID})
 	}
 	if ref, err := url.Parse(r.Referer()); err == nil {
 		tab := normalizedTab(ref.Query().Get("tab"))
-		if ref.Path == "/" && (tab == "oidc-inspector" || tab == "saml-inspector") {
+		if ref.Path == "/" && (tab == "oidc-inspector" || tab == "saml-inspector" || tab == "resilience") {
 			return dashboardURL(tab, map[string]string{"environment": foundApp.ID})
 		}
 		if strings.HasPrefix(ref.Path, "/inspect/") {
@@ -341,6 +342,7 @@ func (a *webApp) handleFaultArm(w http.ResponseWriter, r *http.Request) {
 		a.recordFlowEvent(foundApp.Slug, "fault", "arm", "failed", "", warning)
 	}
 	if faults.active() {
+		a.disarmResilienceRun(foundApp.Slug, time.Now())
 		a.armFaults(foundApp.Slug, faults)
 		a.recordFlowEvent(foundApp.Slug, "fault", "arm", "ok", "", "Armed for the next flow: "+faults.describe())
 	}

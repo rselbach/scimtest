@@ -40,36 +40,54 @@
       }
     }
 
-	const copyButtons = document.querySelectorAll('[data-copy-button]');
-	const copyStatus = document.querySelector('[data-copy-status]');
-    for (const button of copyButtons) {
-      button.addEventListener('click', async function () {
-        const field = button.closest('.copy-field');
-        const value = field ? field.querySelector('.v') : null;
-        const text = value ? value.innerText.trim() : '';
-        if (!text) return;
+    function bindCopyButtons(root) {
+      const scope = root || document;
+      const copyStatus = document.querySelector('[data-copy-status]');
+      for (const button of scope.querySelectorAll('[data-copy-button]')) {
+        if (button.dataset.copyBound === 'true') continue;
+        button.dataset.copyBound = 'true';
+        button.addEventListener('click', async function () {
+          let text = button.dataset.copyValue || '';
+          if (!text && button.hasAttribute('data-copy-target-next')) {
+            const head = button.closest('.payload-head');
+            const target = head ? head.nextElementSibling : button.nextElementSibling;
+            text = target ? target.textContent.trim() : '';
+          }
+          if (!text) {
+            const field = button.closest('.copy-field');
+            const value = field ? field.querySelector('.v') : null;
+            text = value ? value.innerText.trim() : '';
+          }
+          if (!text) return;
 
-        const originalTitle = button.getAttribute('title') || 'Copy';
-        try {
-          await writeClipboard(text);
-          button.classList.add('is-copied');
-          button.setAttribute('title', 'Copied');
-		  button.setAttribute('aria-label', 'Copied');
-		  if (copyStatus) copyStatus.textContent = 'Copied to clipboard';
-          setTimeout(function () {
-            button.classList.remove('is-copied');
-            button.setAttribute('title', originalTitle);
-            button.setAttribute('aria-label', originalTitle);
-          }, 1200);
-        } catch (err) {
-		  button.setAttribute('title', 'Copy failed');
-		  if (copyStatus) copyStatus.textContent = 'Copy failed';
-          setTimeout(function () {
-            button.setAttribute('title', originalTitle);
-          }, 1200);
-		}
-	      });
-	    }
+          const originalTitle = button.getAttribute('title') || 'Copy';
+          const originalHTML = button.innerHTML;
+          const isInlineText = button.classList.contains('copy-btn-inline');
+          try {
+            await writeClipboard(text);
+            button.classList.add('is-copied');
+            button.setAttribute('title', 'Copied');
+            button.setAttribute('aria-label', 'Copied');
+            if (isInlineText) button.textContent = 'Copied';
+            if (copyStatus) copyStatus.textContent = 'Copied to clipboard';
+            setTimeout(function () {
+              button.classList.remove('is-copied');
+              button.setAttribute('title', originalTitle);
+              button.setAttribute('aria-label', originalTitle);
+              if (isInlineText) button.innerHTML = originalHTML;
+            }, 1500);
+          } catch (err) {
+            button.setAttribute('title', 'Copy failed');
+            if (copyStatus) copyStatus.textContent = 'Copy failed';
+            setTimeout(function () {
+              button.setAttribute('title', originalTitle);
+            }, 1500);
+          }
+        });
+      }
+    }
+    window.scimtestBindCopyButtons = bindCopyButtons;
+    bindCopyButtons(document);
 
 	for (const button of document.querySelectorAll('[data-secret-toggle]')) {
 	  button.addEventListener('click', function () {
@@ -82,16 +100,30 @@
 	  });
 	}
 
+	for (const button of document.querySelectorAll('[data-secret-reveal]')) {
+	  button.addEventListener('click', function () {
+		const field = button.closest('.copy-field');
+		const display = field ? field.querySelector('[data-secret-display]') : null;
+		if (!display) return;
+		const revealed = display.dataset.revealed === 'true';
+		display.dataset.revealed = revealed ? 'false' : 'true';
+		display.textContent = revealed ? (display.dataset.secretMasked || '') : (display.dataset.secretValue || '');
+		button.textContent = revealed ? 'Reveal' : 'Hide';
+		button.setAttribute('aria-label', revealed ? 'Reveal client secret' : 'Hide client secret');
+	  });
+	}
+
 	const testSCIMButton = document.querySelector('[data-test-scim]');
 	if (testSCIMButton) {
 	  testSCIMButton.addEventListener('click', async function () {
 		const form = testSCIMButton.closest('form');
 		const status = form ? form.querySelector('[data-test-scim-status]') : null;
+		const capsSummary = form ? form.querySelector('[data-scim-capabilities-summary]') : null;
 		if (!form || !status) return;
 		testSCIMButton.disabled = true;
 		status.textContent = 'Testing connection…';
 		try {
-		  const response = await fetch('/apps/test-scim', {
+		  const response = await fetch('/apps/test-scim?capabilities=1', {
 			method: 'POST',
 			body: new FormData(form),
 			headers: { 'Accept': 'application/json', 'X-Requested-With': 'fetch' }
@@ -99,6 +131,7 @@
 		  const result = await response.json();
 		  if (!response.ok) throw new Error(result.error || 'Connection test failed');
 		  status.textContent = result.message;
+		  if (capsSummary && result.capabilities_summary) capsSummary.textContent = result.capabilities_summary;
 		} catch (err) {
 		  status.textContent = err.message;
 		} finally {
@@ -155,9 +188,42 @@
 	  if (modalBody) modalBody.prepend(formError);
 	}
 
+    const focusableSelectors = [
+      'button:not([disabled])',
+      '[href]',
+      'input:not([type="hidden"]):not([disabled])',
+      'select:not([disabled])',
+      'textarea:not([disabled])',
+      '[tabindex]:not([tabindex="-1"])'
+    ].join(',');
+
+    function visibleFocusables(container) {
+      if (!container) return [];
+      return Array.from(container.querySelectorAll(focusableSelectors)).filter(function (el) {
+        return el.offsetParent !== null && !el.closest('.is-hidden, [aria-hidden="true"]');
+      });
+    }
+
+    function trapTabKey(container, event) {
+      if (event.key !== 'Tab') return;
+      const items = visibleFocusables(container);
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !container.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && (document.activeElement === last || !container.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
     // Esc and backdrop clicks discard the modal; ask first once the user
     // has typed into it. Explicit Cancel/Close links stay unguarded.
-    let overlayFormDirty = false;
+    let overlayFormDirty = Boolean(activeOverlay && formError);
     if (activeOverlay) {
       activeOverlay.addEventListener('input', function (event) {
         if (event.target.closest('form')) overlayFormDirty = true;
@@ -179,44 +245,20 @@
 
     if (activeOverlay) {
       const modal = activeOverlay.querySelector('[role="dialog"]');
-      const focusableSelectors = [
-        'button:not([disabled])',
-        '[href]',
-		'input:not([type="hidden"]):not([disabled])',
-        'select:not([disabled])',
-        'textarea:not([disabled])',
-        '[tabindex]:not([tabindex="-1"])'
-      ].join(',');
-      const focusableElements = Array.from(activeOverlay.querySelectorAll(focusableSelectors));
-
 	  for (const region of document.querySelectorAll('.topbar, .app, .footer')) {
 		region.setAttribute('inert', '');
 		region.setAttribute('aria-hidden', 'true');
       }
 
 	  const preferredFocus = activeOverlay.querySelector('[data-autofocus]:not([disabled])');
-      const initialFocus = preferredFocus || focusableElements[0] || modal;
+      const focusables = visibleFocusables(activeOverlay);
+      const initialFocus = formError || preferredFocus || focusables[0] || modal;
       if (initialFocus) {
         initialFocus.focus();
       }
 
       activeOverlay.addEventListener('keydown', function (event) {
-        if (event.key !== 'Tab' || focusableElements.length === 0) {
-          return;
-        }
-
-        const first = focusableElements[0];
-        const last = focusableElements[focusableElements.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-          return;
-        }
-
-        if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
+        trapTabKey(activeOverlay, event);
       });
 
       // Click on the backdrop (not on the modal itself) closes the overlay.
@@ -232,11 +274,18 @@
         }
         mouseDownOnBackdrop = false;
       });
+    } else if (formError) {
+      formError.focus();
+    } else {
+      const workspaceAutoFocus = document.querySelector('.workspace-panel [data-autofocus]:not([disabled])');
+      if (workspaceAutoFocus) workspaceAutoFocus.focus();
     }
 
-    document.addEventListener('keydown', function (event) {
-      if (event.key !== 'Escape') return;
-      closeActiveOverlay();
+    document.addEventListener('click', function (event) {
+      const openUpdate = document.querySelector('.update-control[open]');
+      if (openUpdate && !openUpdate.contains(event.target)) {
+        openUpdate.open = false;
+      }
     });
 
     const environmentForm = document.querySelector('[data-environment-form]');
@@ -529,25 +578,11 @@
 	  }
 	}
 
-	function setupSectionSkipped(section) {
-	  if (section !== 'oidc' && section !== 'saml' && section !== 'scim') return false;
-	  // Only skip disabled protocols once at least one is enabled: on a
-	  // brand-new environment every panel must stay reachable so protocols
-	  // can be turned on in the first place.
-	  const anyEnabled = ['oidc', 'saml', 'scim'].some(function (protocol) {
-		return setupFieldChecked(protocol + '_enabled');
-	  });
-	  return anyEnabled && !setupFieldChecked(section + '_enabled');
-	}
-
 	function moveSetupSection(direction) {
 	  const current = setupSection ? setupSection.value : 'overview';
 	  if (direction > 0 && !validateSetupSection(current)) return;
 	  const index = setupSteps.indexOf(current);
-	  let nextIndex = Math.min(Math.max(index + direction, 0), setupSteps.length - 1);
-	  while (setupSectionSkipped(setupSteps[nextIndex])) {
-		nextIndex = Math.min(Math.max(nextIndex + direction, 0), setupSteps.length - 1);
-	  }
+	  const nextIndex = Math.min(Math.max(index + direction, 0), setupSteps.length - 1);
 	  showSetupSection(setupSteps[nextIndex], true);
 	}
 
@@ -591,6 +626,13 @@
     }
 
 	if (environmentForm) {
+	  function updatePersonaFields() {
+		const personaSelect = environmentForm.querySelector('[data-persona-select]');
+		const entraOnly = environmentForm.querySelector('[data-persona-entra-only]');
+		if (personaSelect && entraOnly) {
+		  entraOnly.classList.toggle('is-hidden', personaSelect.value !== 'entra');
+		}
+	  }
 	  function refreshSetupValidation() {
 		const states = updateSetupState();
 		const section = setupSection ? setupSection.value : 'overview';
@@ -602,21 +644,15 @@
 		refreshSetupValidation();
 	  });
 	  environmentForm.addEventListener('change', function () {
+		updatePersonaFields();
 		refreshSetupValidation();
 	  });
 	  environmentForm.addEventListener('submit', function (event) {
 		const submitter = event.submitter;
 		if (submitter && (submitter.name === 'remove_protocol' || submitter.hasAttribute('formaction'))) return;
-		// The visible save button submits from any step; Enter keeps
-		// advancing through the wizard until the review step.
-		const saveRequested = submitter && submitter.hasAttribute('data-setup-save');
-		if (saveRequested || (setupSection && setupSection.value === 'review')) {
-		  if (!validateAllSetupSections()) event.preventDefault();
-		  return;
-		}
-		event.preventDefault();
-		moveSetupSection(1);
+		if (!validateAllSetupSections()) event.preventDefault();
 	  });
+	  updatePersonaFields();
 	  updateSetupState();
 	  updateSAMLSetupURLs();
 	  updateOIDCSetupURLs();
@@ -805,18 +841,35 @@
     }
 
     function updateBulkSelection(card) {
+      if (!card) return;
       const selections = Array.from(card.querySelectorAll('[data-bulk-selection]'));
       const selected = selections.filter(function (checkbox) { return checkbox.checked; });
       const selectAll = card.querySelector('[data-select-all]');
+      const bulkForm = card.querySelector('[data-bulk-delete-form]');
+      const toolbar = card.querySelector('[data-table-toolbar]');
       const button = card.querySelector('[data-bulk-delete-button]');
       const count = card.querySelector('[data-bulk-selection-count]');
       if (selectAll) {
         selectAll.checked = selections.length > 0 && selected.length === selections.length;
         selectAll.indeterminate = selected.length > 0 && selected.length < selections.length;
       }
+      if (bulkForm) bulkForm.classList.toggle('is-hidden', selected.length === 0);
+      if (toolbar) toolbar.classList.toggle('is-hidden', selected.length > 0);
       if (button) button.disabled = selected.length === 0;
       if (count) count.textContent = String(selected.length) + ' ' + bulkNoun() + (selected.length === 1 ? '' : 's') + ' selected';
     }
+
+    document.addEventListener('click', function (event) {
+      const clearBtn = event.target.closest('[data-bulk-clear]');
+      if (!clearBtn) return;
+      const card = clearBtn.closest('[data-list-card]');
+      if (!card) return;
+      for (const checkbox of card.querySelectorAll('[data-bulk-selection], [data-select-all]')) {
+        checkbox.checked = false;
+        checkbox.indeterminate = false;
+      }
+      updateBulkSelection(card);
+    });
 
     document.addEventListener('change', function (event) {
       const card = event.target.closest('[data-list-card]');
@@ -836,6 +889,12 @@
       if (!form || confirmedForms.delete(form)) return;
 
       let message = form.dataset.confirm || form.dataset.syncConfirm || '';
+      if (!message && form.matches('[data-signing-rotate-form]')) {
+        const grace = form.elements.namedItem('grace_period');
+        if (grace && grace.value === '0s') {
+          message = 'Rotate signing key with no grace period? The current key will be removed from JWKS and SAML metadata immediately.';
+        }
+      }
       if (form.matches('[data-bulk-delete-form]')) {
         const noun = form.dataset.bulkNoun || 'item';
         const selected = form.closest('[data-list-card]').querySelectorAll('[data-bulk-selection]:checked').length;
@@ -1030,8 +1089,10 @@
       updateNewEventsButton();
     }
 
+    let syncDetailsPreviousFocus = null;
     function openSyncDetails(refresh) {
       if (!syncDetails) return;
+      syncDetailsPreviousFocus = document.activeElement;
       syncDetails.classList.remove('is-hidden');
       syncDetails.setAttribute('aria-hidden', 'false');
       syncDetailsVisible = true;
@@ -1057,7 +1118,10 @@
         window.location.reload();
         return;
       }
-      const returnFocus = syncDetailsOpenButtons.find(button => !button.classList.contains('is-hidden')) || syncSubmits[0];
+      const returnFocus = (syncDetailsPreviousFocus && syncDetailsPreviousFocus.isConnected && syncDetailsPreviousFocus) ||
+        syncDetailsOpenButtons.find(button => !button.classList.contains('is-hidden')) ||
+        syncSubmits[0];
+      syncDetailsPreviousFocus = null;
       if (returnFocus) returnFocus.focus();
     }
 
@@ -1186,6 +1250,9 @@
         if (syncMouseDownOnBackdrop && event.target === syncDetails) closeSyncDetails();
         syncMouseDownOnBackdrop = false;
       });
+      syncDetails.addEventListener('keydown', function (event) {
+        if (syncDetailsVisible) trapTabKey(syncDetails, event);
+      });
     }
     if (syncNewEvents) {
       syncNewEvents.addEventListener('click', function () {
@@ -1195,5 +1262,22 @@
       });
     }
     document.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape' && syncDetailsVisible) closeSyncDetails();
+      if (event.key !== 'Escape') return;
+      if (confirmationOverlay && !confirmationOverlay.classList.contains('is-hidden')) {
+        event.preventDefault();
+        closeConfirmation();
+        return;
+      }
+      if (syncDetailsVisible) {
+        event.preventDefault();
+        closeSyncDetails();
+        return;
+      }
+      const openUpdate = document.querySelector('.update-control[open]');
+      if (openUpdate) {
+        event.preventDefault();
+        openUpdate.open = false;
+        return;
+      }
+      if (activeOverlay) closeActiveOverlay();
     });

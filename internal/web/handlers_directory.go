@@ -59,6 +59,8 @@ func (a *webApp) handleUserSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	status := "user updated"
+	activePresent := r.FormValue("active_present") == "on"
+	submittedActive := r.FormValue("active") == "on"
 	switch id {
 	case "":
 		id, err = newUserID()
@@ -70,6 +72,9 @@ func (a *webApp) handleUserSave(w http.ResponseWriter, r *http.Request) {
 		created := submitted
 		created.ID = id
 		created.Active = true
+		if activePresent {
+			created.Active = submittedActive
+		}
 		created.Dirty = true
 		state.Users = append(state.Users, created)
 		appendLocalOperationLog(&state, "user", id, "Created")
@@ -86,6 +91,9 @@ func (a *webApp) handleUserSave(w http.ResponseWriter, r *http.Request) {
 		updated.FamilyName = submitted.FamilyName
 		updated.Username = submitted.Username
 		updated.Email = submitted.Email
+		if activePresent {
+			updated.Active = submittedActive
+		}
 		updated.EmployeeNumber = submitted.EmployeeNumber
 		updated.CostCenter = submitted.CostCenter
 		updated.Organization = submitted.Organization
@@ -106,7 +114,7 @@ func (a *webApp) handleUserSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectWithFlash(w, r, dashboardURLWithPage("users", formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: status})
+	redirectWithFlash(w, r, dashboardURLWithDirectory("users", formPage(r), formPageSize(r), formSearch(r), formStatus("users", r), formSort(r), nil), flashMessage{Kind: "success", Message: status})
 }
 
 func (a *webApp) handleUserToggleActive(w http.ResponseWriter, r *http.Request) {
@@ -146,7 +154,7 @@ func (a *webApp) handleUserToggleActive(w http.ResponseWriter, r *http.Request) 
 	if state.Users[index].Active {
 		status = "user activated"
 	}
-	redirectWithFlash(w, r, dashboardURLWithPage("users", formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: status})
+	redirectWithFlash(w, r, dashboardURLWithDirectory("users", formPage(r), formPageSize(r), formSearch(r), formStatus("users", r), formSort(r), nil), flashMessage{Kind: "success", Message: status})
 }
 
 func (a *webApp) handleUserDelete(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +196,7 @@ func (a *webApp) handleUsersDelete(w http.ResponseWriter, r *http.Request) {
 	if scimTracksDirectory(state) {
 		message = fmt.Sprintf("marked %d users for deletion", count)
 	}
-	redirectWithFlash(w, r, dashboardURLWithPage("users", formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: message})
+	redirectWithFlash(w, r, dashboardURLWithDirectory("users", formPage(r), formPageSize(r), formSearch(r), formStatus("users", r), formSort(r), nil), flashMessage{Kind: "success", Message: message})
 }
 
 func (a *webApp) handleUserRestore(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +238,7 @@ func (a *webApp) handleUserDeletedState(w http.ResponseWriter, r *http.Request, 
 			status = "user marked for deletion"
 		}
 	}
-	redirectWithFlash(w, r, dashboardURLWithPage("users", formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: status})
+	redirectWithFlash(w, r, dashboardURLWithDirectory("users", formPage(r), formPageSize(r), formSearch(r), formStatus("users", r), formSort(r), nil), flashMessage{Kind: "success", Message: status})
 }
 
 func (a *webApp) handleGroupSave(w http.ResponseWriter, r *http.Request) {
@@ -291,7 +299,7 @@ func (a *webApp) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectWithFlash(w, r, dashboardURLWithPage("groups", formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: status})
+	redirectWithFlash(w, r, dashboardURLWithDirectory("groups", formPage(r), formPageSize(r), formSearch(r), formStatus("groups", r), formSort(r), nil), flashMessage{Kind: "success", Message: status})
 }
 
 func (a *webApp) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
@@ -333,7 +341,7 @@ func (a *webApp) handleGroupsDelete(w http.ResponseWriter, r *http.Request) {
 	if scimTracksDirectory(state) {
 		message = fmt.Sprintf("marked %d groups for deletion", count)
 	}
-	redirectWithFlash(w, r, dashboardURLWithPage("groups", formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: message})
+	redirectWithFlash(w, r, dashboardURLWithDirectory("groups", formPage(r), formPageSize(r), formSearch(r), formStatus("groups", r), formSort(r), nil), flashMessage{Kind: "success", Message: message})
 }
 
 func (a *webApp) handleGroupRestore(w http.ResponseWriter, r *http.Request) {
@@ -375,5 +383,5 @@ func (a *webApp) handleGroupDeletedState(w http.ResponseWriter, r *http.Request,
 			status = "group marked for deletion"
 		}
 	}
-	redirectWithFlash(w, r, dashboardURLWithPage("groups", formPage(r), formPageSize(r), formSearch(r), nil), flashMessage{Kind: "success", Message: status})
+	redirectWithFlash(w, r, dashboardURLWithDirectory("groups", formPage(r), formPageSize(r), formSearch(r), formStatus("groups", r), formSort(r), nil), flashMessage{Kind: "success", Message: status})
 }

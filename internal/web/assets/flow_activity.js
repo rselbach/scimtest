@@ -1,5 +1,6 @@
 // Expands inspector activity rows without changing the compact table layout.
 document.addEventListener('click', function (event) {
+  if (window.getSelection && window.getSelection().toString()) return;
   const row = event.target.closest('[data-flow-activity-row]');
   if (!row) return;
 

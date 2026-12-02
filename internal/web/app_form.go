@@ -380,30 +380,58 @@ func (a *webApp) handleAppTestSCIM(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
+	id := strings.TrimSpace(r.FormValue("id"))
+	baseURL := strings.TrimSpace(r.FormValue("scim_base_url"))
 	token := strings.TrimSpace(r.FormValue("scim_bearer_token"))
-	if token == "" && strings.TrimSpace(r.FormValue("id")) != "" {
-		state, err := loadStateForApp(strings.TrimSpace(r.FormValue("id")))
+	if token == "" && id != "" {
+		state, err := loadStateForApp(id)
 		if err != nil {
 			writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		if index, ok := appIndexByID(state.Apps, r.FormValue("id")); ok {
+		if index, ok := appIndexByID(state.Apps, id); ok {
 			token = state.Apps[index].SCIMBearerToken
 		}
 	}
 	capabilities, err := discoverSCIMCapabilities(config{
-		BaseURL:     strings.TrimSpace(r.FormValue("scim_base_url")),
+		BaseURL:     baseURL,
 		BearerToken: token,
 	})
 	if err != nil {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	patch := "not supported"
-	if capabilities.PatchSupported {
-		patch = "supported"
+	if id != "" && !a.anySyncRunning() {
+		a.mu.Lock()
+		if fresh, loadErr := loadStateForApp(id); loadErr == nil {
+			if index, ok := appIndexByID(fresh.Apps, id); ok &&
+				fresh.Apps[index].SCIMEnabled &&
+				strings.TrimRight(strings.TrimSpace(fresh.Apps[index].SCIMBaseURL), "/") == strings.TrimRight(baseURL, "/") &&
+				fresh.Apps[index].SCIMBearerToken == token {
+				fresh.Apps[index].SCIMCapabilitiesKnown = true
+				fresh.Apps[index].SCIMPatchSupported = capabilities.PatchSupported
+				fresh.Apps[index].SCIMFilterSupported = capabilities.FilterSupported
+				_ = saveEnvironmentState(fresh)
+			}
+		}
+		a.mu.Unlock()
 	}
-	writeJSON(w, map[string]string{"message": "Connection successful. PATCH is " + patch + "."})
+	message := "Connection successful."
+	if !capabilities.PatchSupported {
+		message += " PATCH is not supported."
+	}
+	if r.URL.Query().Get("capabilities") != "1" {
+		writeJSON(w, map[string]string{"message": message})
+		return
+	}
+	patch := supportedLabel(capabilities.PatchSupported)
+	filter := supportedLabel(capabilities.FilterSupported)
+	writeJSON(w, map[string]any{
+		"message":              message,
+		"patch_supported":      capabilities.PatchSupported,
+		"filter_supported":     capabilities.FilterSupported,
+		"capabilities_summary": fmt.Sprintf("PATCH: %s · Filters: %s", patch, filter),
+	})
 }
 
 func (a *webApp) handleAppDelete(w http.ResponseWriter, r *http.Request) {

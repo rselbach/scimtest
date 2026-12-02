@@ -453,7 +453,10 @@ type resiliencePageData struct {
 	SAMLInspector   string
 	PlaygroundURL   string
 	PlaygroundReady bool
+	SAMLTestURL     string
 	SetupURL        string
+	ArmedFaults     string
+	ReturnTab       string
 }
 
 func (a *webApp) handleResilience(w http.ResponseWriter, r *http.Request) {
@@ -485,8 +488,8 @@ func (a *webApp) buildResiliencePageData(foundApp app, pageError string) *resili
 		Error:         strings.TrimSpace(pageError),
 		OIDC:          supportsOIDC(foundApp),
 		SAML:          supportsSAML(foundApp),
-		OIDCInspector: "/inspect/oidc/" + slug,
-		SAMLInspector: "/inspect/saml/" + slug,
+		OIDCInspector: dashboardURL("oidc-inspector", map[string]string{"environment": foundApp.ID}),
+		SAMLInspector: dashboardURL("saml-inspector", map[string]string{"environment": foundApp.ID}),
 		PlaygroundURL: "/inspect/oidc/" + slug + "/playground",
 		PlaygroundReady: supportsOIDC(foundApp) && strings.TrimSpace(foundApp.OIDCClientID) != "" &&
 			(foundApp.OIDCPublicClient || strings.TrimSpace(foundApp.OIDCClientSecret) != ""),
@@ -495,6 +498,11 @@ func (a *webApp) buildResiliencePageData(foundApp app, pageError string) *resili
 			"id":          foundApp.ID,
 			"modal":       "app",
 		}),
+		ArmedFaults: a.peekArmedFaults(foundApp.Slug).describe(),
+		ReturnTab:   "resilience",
+	}
+	if samlSetupStatus(foundApp) == setupStatusConfigured {
+		data.SAMLTestURL = "/saml/" + slug + "/sso"
 	}
 	if run, found := a.resilienceRun(foundApp.Slug, time.Now()); found {
 		data.Run = newResilienceRunView(run)
@@ -544,6 +552,14 @@ func (a *webApp) handleResilienceDisarm(w http.ResponseWriter, r *http.Request) 
 	}
 	if a.disarmResilienceRun(foundApp.Slug, time.Now()) {
 		a.recordFlowEvent(foundApp.Slug, "fault", "scenario", "ok", "", "Disarmed")
+	}
+	if returnTo := safeReturnTo(r.FormValue("return_to")); returnTo != "" {
+		http.Redirect(w, r, returnTo, http.StatusSeeOther)
+		return
+	}
+	if returnTab := strings.TrimSpace(r.FormValue("return_tab")); returnTab != "" {
+		http.Redirect(w, r, dashboardURL(returnTab, map[string]string{"environment": foundApp.ID}), http.StatusSeeOther)
+		return
 	}
 	http.Redirect(w, r, resilienceDashboardURL(foundApp, nil), http.StatusSeeOther)
 }

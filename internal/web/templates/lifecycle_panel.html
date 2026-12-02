@@ -35,7 +35,7 @@
         <div class="resilience-preset-protocol">Mover</div>
         <h3>Change a user's groups</h3>
         <p>Pushes each changed group through SCIM, then checks that the next ID token, userinfo response, and SAML assertion carry the new groups.</p>
-        {{if .Groups}}
+        {{if and .Groups .HasActiveUsers}}
         <form method="post" action="/inspect/lifecycle/{{.App.Slug}}/run" aria-label="Mover">
           <input type="hidden" name="kind" value="mover">
           <input type="hidden" name="tab" value="lifecycle">
@@ -54,8 +54,10 @@
           </fieldset>
           <button class="btn btn-primary" type="submit">Run mover</button>
         </form>
-        {{else}}
+        {{else if not .Groups}}
         <p class="hint">Create a group before running a mover.</p>
+        {{else}}
+        <p class="hint">Create or activate a user before running a mover.</p>
         {{end}}
       </article>
 
