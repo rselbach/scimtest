@@ -1,24 +1,19 @@
-use rune::{El, ScrollSpec, Tx, col, row, text as label_text};
-use rune_kit::{Button, ButtonVariant};
+use rune::{El, ScrollSpec, Tx, col, row};
+use rune_kit::{Button, ButtonVariant, ControlSize, ScrollBar};
 use serde_json::Value;
 
 use super::{
     super::{
         Workspace,
-        oidc::view::{code_panel, open, text},
-        view::{Choice, copy_button, dropdown, empty, font_text},
+        oidc::view::{
+            card_heading, details_grid, disclosure_summary, inspector_section, join_strings, open,
+            payload_section, table_cell, table_header, text,
+        },
+        view::{Choice, copy_button, dropdown, empty_card, font_text, rule},
     },
     fault,
 };
-use crate::theme::{SEMIBOLD, Ui};
-
-const SECTIONS: [&str; 5] = [
-    "Sign-in",
-    "Sessions & logout",
-    "Inspections",
-    "Flow activity",
-    "Signing keys",
-];
+use crate::theme::{BOLD, MEDIUM, SEMIBOLD, Ui};
 
 const FAULTS: [&str; 13] = [
     "Healthy sign-in",
@@ -38,48 +33,47 @@ const FAULTS: [&str; 13] = [
 
 impl Workspace {
     pub(in crate::workspace) fn saml_inspector(&self, ui: &Ui, layer: &mut Vec<El>) -> El {
-        let p = ui.p;
-        let selected = if self.saml.section.is_empty() {
-            "Sign-in"
+        let mut body = col()
+            .w_full()
+            .gap(16.0)
+            .pb(8.0)
+            .child(self.saml_controls_card(ui, layer));
+
+        if let Some(latest) = self.saml.inspections.first() {
+            body = body.child(self.latest_saml_response_card(latest, ui));
+            if self.saml.inspections.len() > 1 {
+                body = body.child(self.previous_saml_responses_card(ui));
+            }
         } else {
-            self.saml.section
-        };
-        let mut tabs = row().gap(8.0).pb(16.0);
-        for section in SECTIONS {
-            let current = selected == section;
-            let mut tab = Button::new(section)
-                .variant(ButtonVariant::Ghost)
-                .on_press(move |s: &mut Workspace| s.saml.section = section);
-            if current {
-                tab = tab.label_with(move |font, _| label_text(section).font(font).color(p.accent));
-            }
-            let mut tab = tab.build(&ui.k).key(section).checked(current);
-            if current {
-                tab = tab.fill(p.selected);
-            }
-            tabs = tabs.child(tab);
+            body = body.child(self.saml_empty_card(ui));
         }
-        let body = match selected {
-            "Sessions & logout" => self.saml_sessions(ui),
-            "Inspections" => self.saml_history(ui),
-            "Flow activity" => self.flow_activity(ui),
-            "Signing keys" => self.signing_controls(ui, layer),
-            _ => self.saml_sign_in(ui, layer),
-        };
-        col().w_full().min_h(0.0).child(tabs).child(
-            col()
-                .key("saml-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(body),
-        )
+
+        if let Some(sessions) = self.saml_sessions_card(ui, layer) {
+            body = body.child(sessions);
+        }
+        if !self.saml.logouts.is_empty() {
+            body = body.child(self.saml_logouts_card(ui));
+        }
+
+        body = body.child(self.signing_keys_card(ui, layer));
+
+        if let Some(activity) = self.recent_activity_card(ui) {
+            body = body.child(activity);
+        }
+
+        col()
+            .key("saml-scroll")
+            .w_full()
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(body)
+            .scroll_bar(&ui.k)
     }
 
-    fn saml_sign_in(&self, ui: &Ui, layer: &mut Vec<El>) -> El {
+    fn saml_controls_card(&self, ui: &Ui, layer: &mut Vec<El>) -> El {
+        let p = ui.p;
         let k = &ui.k;
         let users = self.active_users();
         let user = users
@@ -117,378 +111,510 @@ impl Workspace {
             })
             .collect();
         let selected_fault = fault(self.saml.fault);
-        let mut body = col().w_full().gap(16.0).child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .flex_wrap()
-                .child(dropdown(
-                    self,
-                    "saml-account",
-                    label,
-                    None,
-                    self.busy,
-                    accounts,
-                    ui,
-                    layer,
-                ))
-                .child(dropdown(
-                    self,
-                    "saml-fault",
-                    if self.saml.fault.is_empty() {
-                        "Healthy sign-in"
-                    } else {
-                        self.saml.fault
-                    },
-                    None,
-                    self.busy,
-                    faults,
-                    ui,
-                    layer,
-                ))
-                .child(
-                    Button::new(if self.saml.mfa { "MFA" } else { "Password" })
-                        .disabled(self.busy)
-                        .on_press(|s: &mut Workspace| s.saml.mfa = !s.saml.mfa)
-                        .build(k)
-                        .key("saml-strength"),
-                )
-                .child(
-                    Button::new("Arm fault")
-                        .disabled(self.busy || selected_fault.is_none())
-                        .on_press(move |s: &mut Workspace| {
-                            if let Some(faults) = selected_fault.clone() {
-                                s.identity_command(move |identity, id| {
-                                    identity.arm_faults(&id, faults)?;
-                                    Ok("Fault armed for the next sign-in".into())
-                                });
-                            }
-                        })
-                        .build(k)
-                        .key("saml-arm-fault"),
-                ),
-        );
+
+        let mut controls = row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .flex_wrap()
+            .child(dropdown(
+                self,
+                "saml-account",
+                label,
+                Some(200.0),
+                self.busy,
+                accounts,
+                ui,
+                layer,
+            ))
+            .child(dropdown(
+                self,
+                "saml-fault",
+                if self.saml.fault.is_empty() {
+                    "Healthy sign-in"
+                } else {
+                    self.saml.fault
+                },
+                Some(190.0),
+                self.busy,
+                faults,
+                ui,
+                layer,
+            ))
+            .child(
+                Button::new(if self.saml.mfa {
+                    "Password + MFA"
+                } else {
+                    "Password"
+                })
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Large)
+                .disabled(self.busy)
+                .on_press(|s: &mut Workspace| s.saml.mfa = !s.saml.mfa)
+                .build(k)
+                .key("saml-strength"),
+            )
+            .child(
+                Button::new("Arm fault")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Large)
+                    .disabled(self.busy || selected_fault.is_none())
+                    .on_press(move |s: &mut Workspace| {
+                        if let Some(faults) = selected_fault.clone() {
+                            s.identity_command(move |identity, id| {
+                                identity.arm_faults(&id, faults)?;
+                                Ok("Fault armed for the next sign-in".into())
+                            });
+                        }
+                    })
+                    .build(k)
+                    .key("saml-arm-fault"),
+            );
+
         if let Some(directory) = self.directory() {
             let metadata = format!(
                 "{}/saml/{}/metadata",
                 self.api_url, directory.environment.slug
             );
             let sign_in = format!("{}/saml/{}/sso", self.api_url, directory.environment.slug);
-            body = body.child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(copy_button(
-                        "copy-saml-metadata",
-                        "Copy metadata URL",
-                        metadata.clone(),
-                        ui,
-                    ))
-                    .child(
-                        Button::new("Open metadata")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
-                                open(s, tx, &metadata)
-                            })
-                            .build(k)
-                            .key("saml-download-metadata"),
-                    )
-                    .child(
-                        Button::new("Open sign-in in browser")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
-                                open(s, tx, &sign_in)
-                            })
-                            .build(k)
-                            .key("saml-open-sign-in"),
-                    ),
-            );
-        }
-        match self.saml.inspections.first() {
-            Some(inspection) => body.child(saml_response(inspection, 0, ui)),
-            None => body.child(empty(
-                "Run a sign-in to inspect the signed SAML response.",
-                ui,
-            )),
-        }
-    }
-
-    fn saml_history(&self, ui: &Ui) -> El {
-        let mut body = col().w_full().gap(16.0);
-        for (index, entry) in self.saml.inspections.iter().enumerate() {
-            body = body.child(saml_response(entry, index, ui));
-        }
-        if self.saml.inspections.is_empty() {
-            body = body.child(empty("No SAML flows have been inspected yet.", ui));
-        }
-        body
-    }
-
-    fn saml_sessions(&self, ui: &Ui) -> El {
-        let p = ui.p;
-        let k = &ui.k;
-        let mut body = col().w_full().gap(12.0).child(
-            row()
-                .gap(8.0)
+            controls = controls
+                .child(copy_button(
+                    "copy-saml-metadata",
+                    "Copy metadata URL",
+                    metadata.clone(),
+                    ui,
+                ))
                 .child(
-                    Button::new("Refresh")
-                        .disabled(self.busy)
-                        .on_press(|s: &mut Workspace| s.refresh_identity())
+                    Button::new("Metadata XML")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| open(s, tx, &metadata))
                         .build(k)
-                        .key("saml-refresh"),
+                        .key("saml-metadata-link"),
                 )
                 .child(
-                    Button::new("End all sessions")
-                        .disabled(self.busy)
-                        .on_press(|s: &mut Workspace| {
-                            s.identity_command(|identity, id| {
-                                Ok(format!(
-                                    "Ended {} sessions",
-                                    identity.end_sessions(&id, "")?
-                                ))
-                            })
-                        })
+                    Button::new("Test sign-in")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| open(s, tx, &sign_in))
                         .build(k)
-                        .key("saml-end-all"),
-                ),
-        );
+                        .key("saml-controls-open-sign-in"),
+                );
+        }
+
+        inspector_section("saml-controls", "SAML sign-in options", ui)
+            .padding(14.0)
+            .child(font_text("Sign-in options", 13.0, SEMIBOLD, p.strong, ui))
+            .child(controls)
+    }
+
+    fn saml_empty_card(&self, ui: &Ui) -> El {
+        let k = &ui.k;
+        let mut actions = row().gap(8.0).center_y();
+        if let Some(directory) = self.directory() {
+            let sign_in = format!("{}/saml/{}/sso", self.api_url, directory.environment.slug);
+            let metadata = format!(
+                "{}/saml/{}/metadata",
+                self.api_url, directory.environment.slug
+            );
+            actions = actions
+                .child(
+                    Button::new("Test sign-in")
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Regular)
+                        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| open(s, tx, &sign_in))
+                        .build(k)
+                        .key("saml-open-sign-in"),
+                )
+                .child(
+                    Button::new("Metadata XML")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| open(s, tx, &metadata))
+                        .build(k)
+                        .key("saml-download-metadata"),
+                );
+        } else {
+            actions = actions.child(
+                Button::new("Test sign-in")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .disabled(true)
+                    .build(k)
+                    .key("saml-open-sign-in"),
+            );
+        }
+        empty_card(
+            "saml-empty",
+            "No SAML response recorded",
+            "Run a SAML sign-in for this environment, then return here to inspect the latest signed response.",
+            Some(actions),
+            ui,
+        )
+    }
+
+    fn latest_saml_response_card(&self, entry: &Value, ui: &Ui) -> El {
+        let p = ui.p;
+        let in_response_to = text(entry, "InResponseTo");
+        let faults = text(entry, "Faults");
+        let mut rows = vec![
+            ("Updated", text(entry, "UpdatedAt"), false, None),
+            ("User", text(entry, "User"), false, None),
+            ("ACS URL", text(entry, "ACSURL"), true, None),
+            (
+                "InResponseTo",
+                if in_response_to.is_empty() {
+                    "Unsolicited".into()
+                } else {
+                    in_response_to
+                },
+                true,
+                None,
+            ),
+        ];
+        if !faults.is_empty() {
+            rows.push(("Faults applied", faults.clone(), false, Some(p.danger)));
+        }
+
+        let mut card = inspector_section("saml-response-0", "Latest signed response", ui)
+            .child(font_text(
+                "Latest signed response",
+                18.0,
+                BOLD,
+                p.strong,
+                ui,
+            ))
+            .child(details_grid(rows, ui));
+
+        if !faults.is_empty() {
+            card = card.child(
+                font_text(
+                    format!("Faults applied: {faults}"),
+                    12.5,
+                    MEDIUM,
+                    p.danger,
+                    ui,
+                )
+                .key("faults")
+                .wrap(),
+            );
+        }
+
+        let xml = format_xml(&text(entry, "ResponseXML"));
+        card = card.child(payload_section(
+            "copy-saml-xml-0",
+            "saml-xml-0",
+            "Decoded SAML response",
+            "SAML response XML copied",
+            xml,
+            ui,
+        ));
+
+        let plaintext = text(entry, "PlaintextAssertionXML");
+        if !plaintext.is_empty() {
+            card = card.child(payload_section(
+                "copy-plaintext-assertion-0",
+                "saml-plaintext-0",
+                "Assertion before encryption",
+                "Plaintext assertion XML copied",
+                format_xml(&plaintext),
+                ui,
+            ));
+        }
+
+        let encoded = text(entry, "EncodedResponse");
+        if !encoded.is_empty() {
+            card = card.child(payload_section(
+                "copy-saml-base64-0",
+                "saml-base64-0",
+                "Encoded SAMLResponse (base64, as posted)",
+                "Encoded SAMLResponse copied",
+                encoded,
+                ui,
+            ));
+        }
+
+        card
+    }
+
+    fn previous_saml_responses_card(&self, ui: &Ui) -> El {
+        let p = ui.p;
+        let mut card = inspector_section("saml-previous-responses", "Previous responses", ui)
+            .child(font_text("Previous responses", 16.0, BOLD, p.strong, ui));
+
+        for (index, entry) in self.saml.inspections.iter().enumerate().skip(1) {
+            let open = self.saml.expanded_inspections.contains(&index);
+            let faults = text(entry, "Faults");
+            let summary = format!(
+                "{} — {} — {}{}",
+                text(entry, "UpdatedAt"),
+                text(entry, "User"),
+                text(entry, "ACSURL"),
+                if faults.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · Faults: {faults}")
+                }
+            );
+            let mut item = col().w_full().gap(10.0).child(disclosure_summary(
+                format!("saml-response-{index}"),
+                summary,
+                open,
+                move |s: &mut Workspace| {
+                    if !s.saml.expanded_inspections.remove(&index) {
+                        s.saml.expanded_inspections.insert(index);
+                    }
+                },
+                ui,
+            ));
+            if open {
+                let xml = format_xml(&text(entry, "ResponseXML"));
+                item = item.child(col().w_full().pl(20.0).child(payload_section(
+                    format!("copy-saml-xml-{index}"),
+                    format!("saml-xml-{index}"),
+                    "Decoded SAML response",
+                    "SAML response XML copied",
+                    xml,
+                    ui,
+                )));
+            }
+            card = card.child(rule(p)).child(item);
+        }
+
+        card
+    }
+
+    fn saml_sessions_card(&self, ui: &Ui, layer: &mut Vec<El>) -> Option<El> {
         let sessions = self
             .oidc
             .sessions
             .iter()
             .filter(|session| session.get("saml_session_index").is_some())
             .collect::<Vec<_>>();
-        for (index, session) in sessions.iter().enumerate() {
-            let id = text(session, "session_id");
-            let redirect_id = id.clone();
-            let post_id = id.clone();
-            body = body.child(
-                col()
-                    .key(format!("saml-session-{index}"))
-                    .role("group")
-                    .label(format!(
-                        "SAML session for {}: {}. Name ID {}. Session index {}",
-                        text(session, "user"),
-                        text(session, "authn_strength"),
-                        text(session, "saml_name_id"),
-                        text(session, "saml_session_index")
-                    ))
-                    .w_full()
-                    .gap(8.0)
-                    .padding(16.0)
-                    .radius(6.0)
-                    .fill(p.card)
-                    .child(font_text(
-                        format!(
-                            "{} · {}",
-                            text(session, "user"),
-                            text(session, "authn_strength")
-                        ),
-                        13.0,
-                        SEMIBOLD,
-                        p.text,
-                        ui,
-                    ))
-                    .child(
-                        font_text(
-                            format!(
-                                "{} · {}",
-                                text(session, "saml_name_id"),
-                                text(session, "saml_session_index")
-                            ),
-                            13.0,
-                            400.0,
-                            p.muted,
-                            ui,
-                        )
-                        .wrap_anywhere(),
-                    )
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .child(
-                                Button::new("Log out via Redirect")
-                                    .disabled(self.busy)
-                                    .on_press(move |s: &mut Workspace| {
-                                        s.saml_browser_logout(redirect_id.clone(), "redirect")
-                                    })
-                                    .build(k)
-                                    .key(format!("saml-logout-redirect-{index}")),
-                            )
-                            .child(
-                                Button::new("Log out via POST")
-                                    .disabled(self.busy)
-                                    .on_press(move |s: &mut Workspace| {
-                                        s.saml_browser_logout(post_id.clone(), "post")
-                                    })
-                                    .build(k)
-                                    .key(format!("saml-logout-post-{index}")),
-                            )
-                            .child(
-                                Button::new("End locally")
-                                    .variant(ButtonVariant::Ghost)
-                                    .disabled(self.busy)
-                                    .on_press(move |s: &mut Workspace| {
-                                        let id = id.clone();
-                                        s.identity_command(move |identity, environment| {
-                                            Ok(format!(
-                                                "Ended {} sessions",
-                                                identity.end_sessions(&environment, &id)?
-                                            ))
-                                        });
-                                    })
-                                    .build(k)
-                                    .key(format!("saml-end-session-{index}")),
-                            ),
-                    ),
-            );
-        }
         if sessions.is_empty() {
-            body = body.child(empty("No live sessions with a SAML sign-in.", ui));
+            return None;
         }
-        body = body.child(font_text("Logout results", 13.0, SEMIBOLD, p.text, ui).pt(12.0));
+        let p = ui.p;
+        let k = &ui.k;
+        let slo_missing = self.directory().is_none_or(|directory| {
+            directory
+                .environment
+                .settings
+                .saml_slo_url
+                .trim()
+                .is_empty()
+        });
+        let mut hint = String::from(
+            "Sessions in this environment that signed in over SAML. Assertions carry each session's SessionIndex, and an SP-initiated LogoutRequest to the Single Logout URL ends the session it names. Send LogoutRequest ends the session here, then sends a signed LogoutRequest to the SP through this browser; the SP's LogoutResponse comes back to scimtest.",
+        );
+        if slo_missing {
+            hint.push_str(" Set the environment's Single Logout URL to send LogoutRequests.");
+        }
+
+        let mut table = col()
+            .w_full()
+            .child(table_header(
+                &[
+                    ("User", None),
+                    ("NameID", None),
+                    ("SessionIndex", None),
+                    ("Signed in", None),
+                    ("Protocols", Some(95.0)),
+                    ("", Some(330.0)),
+                ],
+                ui,
+            ))
+            .child(rule(p));
+
+        for (index, session) in sessions.iter().enumerate() {
+            let session_id = text(session, "session_id");
+            let user = text(session, "user");
+            let name_id = text(session, "saml_name_id");
+            let session_index = text(session, "saml_session_index");
+            let signed_in = format!(
+                "{} · {}",
+                text(session, "signed_in_at"),
+                text(session, "authn_strength")
+            );
+            let protocols = join_strings(&session["protocols"]);
+            let selected_binding = self
+                .saml
+                .logout_bindings
+                .get(&session_id)
+                .copied()
+                .unwrap_or("redirect");
+            let binding_label = if selected_binding == "post" {
+                "HTTP-POST"
+            } else {
+                "HTTP-Redirect"
+            };
+            let binding_choices = [("redirect", "HTTP-Redirect"), ("post", "HTTP-POST")]
+                .into_iter()
+                .map(|(value, label)| {
+                    let key_id = session_id.clone();
+                    Choice::new(label, move |s: &mut Workspace| {
+                        s.saml.logout_bindings.insert(key_id.clone(), value);
+                    })
+                    .checked(selected_binding == value)
+                })
+                .collect();
+
+            let send_id = session_id.clone();
+            let end_id = session_id.clone();
+            let actions = row()
+                .w(330.0)
+                .gap(6.0)
+                .center_y()
+                .justify_end()
+                .child(dropdown(
+                    self,
+                    &format!("saml-logout-binding-{index}"),
+                    binding_label,
+                    Some(126.0),
+                    self.busy || slo_missing,
+                    binding_choices,
+                    ui,
+                    layer,
+                ))
+                .child(
+                    Button::new("Send LogoutRequest")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .disabled(self.busy || slo_missing)
+                        .on_press(move |s: &mut Workspace| {
+                            s.saml_browser_logout(send_id.clone(), selected_binding);
+                        })
+                        .build(k)
+                        .key(format!("saml-logout-send-{index}"))
+                        .label(format!("Send LogoutRequest for {user}'s session")),
+                )
+                .child(
+                    Button::new("End")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .disabled(self.busy)
+                        .on_press(move |s: &mut Workspace| {
+                            let end_id = end_id.clone();
+                            s.identity_command(move |identity, environment| {
+                                Ok(format!(
+                                    "Ended {} sessions",
+                                    identity.end_sessions(&environment, &end_id)?
+                                ))
+                            });
+                        })
+                        .build(k)
+                        .key(format!("saml-end-session-{index}"))
+                        .label(format!("End session locally for {user}")),
+                );
+
+            let row_el = row()
+                .key(format!("saml-session-{index}"))
+                .role("group")
+                .label(format!(
+                    "SAML session for {user}: {signed_in}. Name ID {name_id}. Session index {session_index}"
+                ))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(12.0)
+                .center_y()
+                .child(table_cell(user, false, None, p.text, ui))
+                .child(table_cell(name_id, true, None, p.text, ui))
+                .child(table_cell(session_index, true, None, p.text, ui))
+                .child(table_cell(signed_in, false, None, p.text, ui))
+                .child(table_cell(protocols, false, Some(95.0), p.muted, ui))
+                .child(actions);
+
+            table = table.child(row_el).child(rule(p));
+        }
+
+        Some(
+            inspector_section("saml-idp-sessions", "IdP sessions", ui)
+                .child(card_heading("IdP sessions", Some(hint), ui))
+                .child(table),
+        )
+    }
+
+    fn saml_logouts_card(&self, ui: &Ui) -> El {
+        let p = ui.p;
+        let mut table = col()
+            .w_full()
+            .child(table_header(
+                &[
+                    ("Sent", Some(170.0)),
+                    ("User", Some(140.0)),
+                    ("Binding", Some(110.0)),
+                    ("Request ID", Some(180.0)),
+                    ("Result", None),
+                ],
+                ui,
+            ))
+            .child(rule(p));
+
         for (index, entry) in self.saml.logouts.iter().enumerate() {
+            let outcome = text(entry, "outcome");
             let detail = text(entry, "detail");
-            let mut card = col()
+            let (result_text, result_color) = match outcome.as_str() {
+                "pending" => ("Waiting for the SP's LogoutResponse".to_owned(), p.muted),
+                "ok" => (detail.clone(), p.text),
+                _ => (format!("Failed: {detail}"), p.danger),
+            };
+            let row_el = row()
                 .key(format!("saml-logout-{index}"))
                 .role("group")
                 .label(format!(
-                    "Logout for {} via {}: {}. {}. {}",
+                    "Logout for {} via {}: {}. {}",
                     text(entry, "user"),
                     text(entry, "binding"),
-                    text(entry, "outcome"),
-                    text(entry, "destination"),
-                    detail
+                    outcome,
+                    result_text
                 ))
                 .w_full()
-                .gap(8.0)
-                .padding(16.0)
-                .radius(6.0)
-                .fill(p.card)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(12.0)
-                        .center_y()
-                        .child(
-                            font_text(
-                                format!("{} · {}", text(entry, "user"), text(entry, "binding")),
-                                13.0,
-                                SEMIBOLD,
-                                p.text,
-                                ui,
-                            )
-                            .grow(1.0)
-                            .min_w(0.0),
-                        )
-                        .child(font_text(
-                            text(entry, "outcome"),
-                            13.0,
-                            400.0,
-                            if entry["outcome"] == "failed" {
-                                p.danger
-                            } else {
-                                p.muted
-                            },
-                            ui,
-                        )),
-                )
-                .child(
-                    font_text(text(entry, "destination"), 13.0, 400.0, p.text, ui).wrap_anywhere(),
-                );
-            if !detail.is_empty() {
-                card = card.child(font_text(detail, 13.0, 400.0, p.text, ui).wrap());
-            }
-            body = body.child(card);
-        }
-        if self.saml.logouts.is_empty() {
-            body = body.child(empty("No logout requests have been sent.", ui));
-        }
-        body
-    }
-}
-
-fn saml_response(entry: &Value, index: usize, ui: &Ui) -> El {
-    let p = ui.p;
-    let xml = text(entry, "ResponseXML");
-    let faults = text(entry, "Faults");
-    let muted =
-        |value: String| -> El { font_text(value, 13.0, 400.0, p.muted, ui).wrap_anywhere() };
-    let mut body = col()
-        .key(format!("saml-response-{index}"))
-        .role("group")
-        .label(format!(
-            "SAML response for {}. ACS {}. Assertion {}. Request {}. {}",
-            text(entry, "User"),
-            text(entry, "ACSURL"),
-            text(entry, "AssertionID"),
-            text(entry, "InResponseTo"),
-            text(entry, "UpdatedAt")
-        ))
-        .w_full()
-        .gap(12.0)
-        .padding(16.0)
-        .radius(6.0)
-        .border(1.0, p.line)
-        .fill(p.card)
-        .child(
-            row()
-                .w_full()
+                .px(10.0)
+                .py(8.0)
                 .gap(12.0)
                 .center_y()
-                .child(
-                    font_text(
-                        format!("{} · {}", text(entry, "User"), text(entry, "UpdatedAt")),
-                        13.0,
-                        SEMIBOLD,
-                        p.text,
-                        ui,
-                    )
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .wrap(),
-                )
-                .child(copy_button(
-                    format!("copy-saml-xml-{index}"),
-                    "Copy XML",
-                    xml.clone(),
+                .child(table_cell(
+                    text(entry, "sent_at"),
+                    true,
+                    Some(170.0),
+                    p.text,
                     ui,
                 ))
-                .child(copy_button(
-                    format!("copy-saml-base64-{index}"),
-                    "Copy Base64",
-                    text(entry, "EncodedResponse"),
+                .child(table_cell(
+                    text(entry, "user"),
+                    false,
+                    Some(140.0),
+                    p.text,
                     ui,
-                )),
-        )
-        .child(muted(format!("ACS: {}", text(entry, "ACSURL"))))
-        .child(muted(format!(
-            "Assertion: {} · Request: {}",
-            text(entry, "AssertionID"),
-            text(entry, "InResponseTo")
-        )));
-    if !faults.is_empty() {
-        body = body.child(
-            font_text(faults, 13.0, 400.0, p.danger, ui)
-                .key("faults")
-                .wrap(),
-        );
-    }
-    body = body.child(xml_panel("SAML response", &xml, ui));
-    let plaintext = text(entry, "PlaintextAssertionXML");
-    if !plaintext.is_empty() {
-        body = body
-            .child(copy_button(
-                format!("copy-plaintext-assertion-{index}"),
-                "Copy plaintext assertion",
-                plaintext.clone(),
+                ))
+                .child(table_cell(
+                    text(entry, "binding"),
+                    false,
+                    Some(110.0),
+                    p.text,
+                    ui,
+                ))
+                .child(table_cell(
+                    text(entry, "request_id"),
+                    true,
+                    Some(180.0),
+                    p.text,
+                    ui,
+                ))
+                .child(table_cell(result_text, false, None, result_color, ui));
+
+            table = table.child(row_el).child(rule(p));
+        }
+
+        inspector_section("saml-logout-requests", "Single Logout requests", ui)
+            .child(card_heading(
+                "Single Logout requests",
+                Some("LogoutRequests scimtest sent, newest first, and how the SP answered.".into()),
                 ui,
             ))
-            .child(xml_panel("Assertion before encryption", &plaintext, ui));
+            .child(table)
     }
-    body
 }
 
-fn xml_panel(title: &str, xml: &str, ui: &Ui) -> El {
-    code_panel(title, xml.replace("><", ">\n<"), 11.0, ui)
+fn format_xml(xml: &str) -> String {
+    xml.replace("><", ">\n<")
 }
