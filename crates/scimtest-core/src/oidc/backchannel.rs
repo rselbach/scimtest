@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_LOGOUT_RESULT_SESSIONS: usize = 1000;
+
 impl Identity {
     pub(super) async fn send_logout(&self, session: Session) {
         let identity = self.clone();
@@ -151,6 +153,20 @@ impl Identity {
                 .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
                 .is_some_and(|time| now - time.with_timezone(&Utc) < Duration::hours(24))
         });
+        if !memory.logout_results.contains_key(&session.id) {
+            Memory::evict_oldest(
+                &mut memory.logout_results,
+                MAX_LOGOUT_RESULT_SESSIONS,
+                |results| {
+                    results
+                        .last()
+                        .and_then(|value| value["At"].as_str())
+                        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                        .map(|time| time.with_timezone(&Utc))
+                        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+                },
+            );
+        }
         memory
             .logout_results
             .entry(session.id.clone())

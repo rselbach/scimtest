@@ -104,7 +104,7 @@ pub(super) fn inspector(
                 ]
             )
         ));
-        for (title, key) in [("Header", "Header"), ("Claims", "Claims")] {
+        for (title, key) in [("Header", "IDTokenHeader"), ("Claims", "Claims")] {
             if let Some(raw) = entry[key].as_str().filter(|raw| !raw.is_empty()) {
                 html.push_str(&payload(title, &super::pretty(raw)));
             }

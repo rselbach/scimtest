@@ -2,6 +2,9 @@ use super::claims::{MFA_CONTEXTS, PASSWORD_CONTEXTS};
 use super::*;
 use url::Url;
 
+pub(super) const MAX_OIDC_PARAM_LENGTH: usize = 2048;
+const MAX_AUTH_CODES: usize = 1000;
+
 pub enum Authorization {
     Code {
         code: String,
@@ -29,6 +32,14 @@ impl Request {
                 "unsupported_response_type",
                 "response_type must be code",
             ));
+        }
+        for name in ["scope", "nonce", "state", "acr_values"] {
+            if param(values, name).len() > MAX_OIDC_PARAM_LENGTH {
+                return Err(ProtocolError::new(
+                    "invalid_request",
+                    &format!("{name} exceeds maximum length"),
+                ));
+            }
         }
         if !has_scope(param(values, "scope"), "openid") {
             return Err(ProtocolError::new(
@@ -167,7 +178,9 @@ impl Identity {
         let directory = self.directory(slug)?;
         let environment = &directory.environment;
         let settings = &environment.settings;
-        if param(values, "client_id") != settings.oidc_client_id {
+        if settings.oidc_client_id.is_empty()
+            || param(values, "client_id") != settings.oidc_client_id
+        {
             return Err(ProtocolError::new(
                 "invalid_request",
                 "client_id is invalid",
@@ -253,7 +266,7 @@ impl Identity {
             .unwrap_or(contexts[0])
             .into();
         let session = memory.join_session(environment, user, authn.clone(), cookie, "oidc", now);
-        let faults = memory.flow_faults(&environment.id, values);
+        let faults = memory.flow_faults(&environment.id, "oidc", values);
         let code = random_secret(24);
         let grant = Grant {
             environment: environment.id.clone(),
@@ -270,6 +283,7 @@ impl Identity {
             faults,
         };
         memory.inspection(&grant, user, "Authorization code issued", &Value::Null, "")?;
+        Memory::evict_oldest(&mut memory.codes, MAX_AUTH_CODES, |entry| entry.expires);
         memory.codes.insert(code.clone(), grant);
         memory.event(
             &environment.id,

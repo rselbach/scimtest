@@ -71,9 +71,7 @@ pub(super) async fn local_boundary(
         .into_response(),
         Err(error) => error.into_response(),
     };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    super::oidc::apply_security_headers(&mut response);
     response
 }
 fn local_access(state: &ApiState, request: &Request) -> Result<bool, ApiError> {

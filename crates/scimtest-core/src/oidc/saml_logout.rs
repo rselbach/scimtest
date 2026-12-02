@@ -161,6 +161,11 @@ impl Identity {
                 ..ProtocolError::new("not_found", "SAML is not enabled")
             });
         }
+        if !post {
+            saml::unique_raw_query_value(raw_query, "SAMLRequest", false)?;
+            saml::unique_raw_query_value(raw_query, "SAMLResponse", false)?;
+            saml::unique_raw_query_value(raw_query, "RelayState", false)?;
+        }
         let message = saml::read_logout(values, post)?;
         let signed = message.verify_sender(environment, raw_query)?;
         let endpoint = format!("{base}/saml/{slug}/slo");

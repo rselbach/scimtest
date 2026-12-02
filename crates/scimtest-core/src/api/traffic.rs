@@ -1,5 +1,7 @@
 use super::*;
-use crate::diagnostics::{Diagnostics, Exchange, Settings, Snapshot, transcript};
+use crate::diagnostics::{
+    Diagnostics, Exchange, MAX_CAPTURED_TRAFFIC_BODY_BYTES, Settings, Snapshot, transcript,
+};
 use axum::{
     body::{Body, Bytes, HttpBody},
     http::{HeaderMap, Version},
@@ -101,6 +103,11 @@ pub(super) async fn capture_response(
             Bytes::from_static(b"[response body omitted: larger than 10 MiB or streaming]"),
         )
     };
+    let captured_response_body = if bytes.len() > MAX_CAPTURED_TRAFFIC_BODY_BYTES + 1 {
+        &bytes[..MAX_CAPTURED_TRAFFIC_BODY_BYTES + 1]
+    } else {
+        &bytes[..]
+    };
     let text = transcript(
         Exchange {
             title: "RP interaction",
@@ -111,7 +118,7 @@ pub(super) async fn capture_response(
             request_body: &captured.body,
             status: Some(parts.status),
             response_headers: &parts.headers,
-            response_body: &bytes,
+            response_body: captured_response_body,
         },
         captured.settings,
     );

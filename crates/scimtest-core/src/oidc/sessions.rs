@@ -2,9 +2,22 @@ use super::authorize::{redirect_url, set_query, validate_redirect};
 use super::*;
 use tokio::sync::mpsc;
 
+const MAX_IDP_SESSIONS: usize = 1000;
+const MAX_LOGOUT_CONFIRM_TOKENS: usize = 1000;
+const LOGOUT_CONFIRM_TOKEN_LIFETIME_MINS: i64 = 10;
+
+#[derive(Clone)]
+pub(super) struct LogoutConfirmToken {
+    pub(super) environment: String,
+    target_id: String,
+    browser_id: String,
+    expires_at: DateTime<Utc>,
+}
+
 pub enum Logout {
     Confirm {
         user: String,
+        confirm_token: String,
     },
     Complete {
         redirect: Option<String>,
@@ -234,12 +247,30 @@ impl Identity {
                     browser.id == target.id
                         && (!hinted_session.is_empty() || subject == browser.user)
                 });
+        let browser_id = browser
+            .as_ref()
+            .map(|session| session.id.as_str())
+            .unwrap_or_default();
+        let target_id = target
+            .as_ref()
+            .map(|session| session.id.as_str())
+            .unwrap_or_default();
+        let confirmed = post
+            && param(values, "confirm") == "1"
+            && memory.consume_logout_confirm_token(
+                param(values, "confirm_token"),
+                id,
+                target_id,
+                browser_id,
+            );
         if let Some(session) = &target
             && !own
-            && !(post && param(values, "confirm") == "1")
+            && !confirmed
         {
+            let confirm_token = memory.issue_logout_confirm_token(id, target_id, browser_id);
             return Ok(Logout::Confirm {
                 user: session.label.clone(),
+                confirm_token,
             });
         }
         let clear_cookie = browser
@@ -301,8 +332,66 @@ impl Memory {
         if !session.protocols.iter().any(|value| value == protocol) {
             session.protocols.push(protocol.into());
         }
+        if !self.sessions.contains_key(&session.id) {
+            Self::evict_oldest(&mut self.sessions, MAX_IDP_SESSIONS, |entry| entry.started);
+        }
         self.sessions.insert(session.id.clone(), session.clone());
         session
+    }
+
+    pub(super) fn issue_logout_confirm_token(
+        &mut self,
+        environment: &str,
+        target_id: &str,
+        browser_id: &str,
+    ) -> String {
+        let now = Utc::now();
+        self.logout_confirm_tokens
+            .retain(|_, entry| entry.expires_at > now);
+        Self::evict_oldest(
+            &mut self.logout_confirm_tokens,
+            MAX_LOGOUT_CONFIRM_TOKENS,
+            |entry| entry.expires_at,
+        );
+        let token = random_secret(24);
+        self.logout_confirm_tokens.insert(
+            token.clone(),
+            LogoutConfirmToken {
+                environment: environment.into(),
+                target_id: target_id.into(),
+                browser_id: browser_id.into(),
+                expires_at: now + Duration::minutes(LOGOUT_CONFIRM_TOKEN_LIFETIME_MINS),
+            },
+        );
+        token
+    }
+
+    pub(super) fn consume_logout_confirm_token(
+        &mut self,
+        token: &str,
+        environment: &str,
+        target_id: &str,
+        browser_id: &str,
+    ) -> bool {
+        if token.is_empty() {
+            return false;
+        }
+        let now = Utc::now();
+        let Some(entry) = self.logout_confirm_tokens.get(token).cloned() else {
+            return false;
+        };
+        if entry.expires_at <= now {
+            self.logout_confirm_tokens.remove(token);
+            return false;
+        }
+        if entry.environment != environment
+            || entry.target_id != target_id
+            || entry.browser_id != browser_id
+        {
+            return false;
+        }
+        self.logout_confirm_tokens.remove(token);
+        true
     }
 
     pub(super) fn end_session(&mut self, id: &str, reason: &str) {

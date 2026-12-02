@@ -1,6 +1,9 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+const MAX_ACCESS_TOKENS: usize = 4000;
+const MAX_REFRESH_TOKENS: usize = 2000;
+
 impl Identity {
     pub fn token(
         &self,
@@ -53,10 +56,17 @@ impl Identity {
                     "client_credentials requires a confidential client",
                 ));
             }
+            let scope = param(values, "scope");
+            if scope.len() > super::authorize::MAX_OIDC_PARAM_LENGTH {
+                return Err(ProtocolError::new(
+                    "invalid_scope",
+                    "scope exceeds maximum length",
+                ));
+            }
             let grant = Grant {
                 environment: directory.environment.id.clone(),
                 client: settings.oidc_client_id.clone(),
-                scope: param(values, "scope").into(),
+                scope: scope.into(),
                 ..Default::default()
             };
             let access = self.mint_access(&mut memory, &directory, &grant, issuer, now)?;
@@ -169,6 +179,9 @@ impl Identity {
         if let Some(original) = original_refresh {
             let replacement = random_secret(32);
             memory.refresh.remove(param(values, "refresh_token"));
+            Memory::evict_oldest(&mut memory.refresh, MAX_REFRESH_TOKENS, |entry| {
+                entry.expires
+            });
             memory.refresh.insert(
                 replacement.clone(),
                 Refresh {
@@ -182,6 +195,9 @@ impl Identity {
             grant.nonce.clear();
             grant.faults = Faults::default();
             let value = random_secret(32);
+            Memory::evict_oldest(&mut memory.refresh, MAX_REFRESH_TOKENS, |entry| {
+                entry.expires
+            });
             memory.refresh.insert(
                 value.clone(),
                 Refresh {
@@ -268,6 +284,7 @@ impl Identity {
             let key = self.0.store.active_signing_key(&directory.environment.id)?;
             value = grant.faults.sign(&key, &claims, "at+jwt")?;
         }
+        Memory::evict_oldest(&mut memory.access, MAX_ACCESS_TOKENS, |entry| entry.expires);
         memory.access.insert(
             value.clone(),
             Access {
@@ -321,11 +338,12 @@ impl Identity {
         let mut memory = self.memory()?;
         memory.prune(Utc::now());
         let id = &directory.environment.id;
-        let (grant, mut response) = if let Some(token) = memory
-            .access
-            .get(value)
-            .filter(|token| token.grant.environment == *id)
-        {
+        let (grant, mut response) = if let Some(token) = memory.access.get(value).filter(|token| {
+            token.grant.environment == *id
+                && token.grant.client == directory.environment.settings.oidc_client_id
+                && (!token.grant.user.is_empty()
+                    || !directory.environment.settings.oidc_public_client)
+        }) {
             let mut response = json!({"active":true,"iss":issuer,"token_type":"Bearer","client_id":token.grant.client,
                 "scope":token.grant.scope,"iat":token.issued.timestamp(),"exp":token.expires.timestamp(),"sub":token.grant.client});
             if !token.audience.is_empty() {
@@ -360,11 +378,10 @@ impl Identity {
         let id = &directory.environment.id;
         let mut memory = self.memory()?;
         memory.prune(Utc::now());
-        if memory
-            .access
-            .get(value)
-            .is_some_and(|token| token.grant.environment == *id)
-        {
+        if memory.access.get(value).is_some_and(|token| {
+            token.grant.environment == *id
+                && token.grant.client == directory.environment.settings.oidc_client_id
+        }) {
             memory.access.remove(value);
         } else if let Some(token) = memory
             .refresh
@@ -407,7 +424,10 @@ impl Identity {
         let access = memory
             .access
             .get(value)
-            .filter(|access| access.grant.environment == directory.environment.id)
+            .filter(|access| {
+                access.grant.environment == directory.environment.id
+                    && access.grant.client == directory.environment.settings.oidc_client_id
+            })
             .ok_or_else(|| {
                 ProtocolError::unauthorized(
                     "InvalidAuthenticationToken",
@@ -480,7 +500,10 @@ fn access_for<'a>(
     memory
         .access
         .get(value)
-        .filter(|access| access.grant.environment == directory.environment.id)
+        .filter(|access| {
+            access.grant.environment == directory.environment.id
+                && access.grant.client == directory.environment.settings.oidc_client_id
+        })
         .ok_or_else(|| {
             ProtocolError::unauthorized("invalid_token", "access token is invalid or expired")
         })
@@ -509,8 +532,12 @@ pub(super) fn authenticate(
                 .map(|(a, b)| (a.to_owned(), b.to_owned()))
         });
     let used_basic = basic.is_some();
-    let valid = if settings.oidc_public_client {
+    let valid = if settings.oidc_client_id.is_empty() {
+        false
+    } else if settings.oidc_public_client {
         param(values, "client_id") == settings.oidc_client_id
+    } else if settings.oidc_client_secret.is_empty() {
+        false
     } else {
         let (client, secret) = basic
             .map(|(a, b)| (decode_credential(&a), decode_credential(&b)))

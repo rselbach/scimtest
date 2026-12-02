@@ -15,7 +15,8 @@ pub use response::{PostedResponse, ResponseContext, build_response, name_id, nam
 use crate::Error;
 pub use crypto::{encrypt_assertion, sign_xml, verify_xml};
 pub use request::{
-    AuthnRequest, decode_message, parse_authn_request, resolve_request, verify_redirect,
+    AuthnRequest, decode_message, parse_authn_request, resolve_request, unique_raw_query_value,
+    verify_redirect,
 };
 
 pub const ASSERTION_NS: &str = "urn:oasis:names:tc:SAML:2.0:assertion";

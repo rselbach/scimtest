@@ -249,6 +249,7 @@ async fn authorize(
         state.host
     );
     let local = !state.tunneled;
+    let state_for_cookie = state.clone();
     protocol(state, move |identity, _| {
         let result = identity.authorize(&slug, &values, &session, local, &callback, post)?;
         match result {
@@ -270,11 +271,14 @@ async fn authorize(
                 ..
             } => {
                 let mut response = redirect(&uri);
-                set_cookie(&mut response, &slug, &session, false);
+                set_cookie_for(&state_for_cookie, &mut response, &slug, &session, false);
                 Ok(response)
             }
             Authorization::Chooser { directory, options } => {
-                Ok(Html(chooser("OIDC sign-in", &directory, &values, &options)).into_response())
+                let mut response =
+                    Html(chooser("OIDC sign-in", &directory, &values, &options)).into_response();
+                apply_security_headers(&mut response);
+                Ok(response)
             }
         }
     })
@@ -283,9 +287,42 @@ async fn authorize(
 fn redirect(uri: &str) -> Response {
     (StatusCode::FOUND, [(header::LOCATION, uri)]).into_response()
 }
-pub(super) fn set_cookie(response: &mut Response, slug: &str, session: &str, clear: bool) {
+pub(super) fn apply_security_headers(response: &mut Response) {
+    let headers = response.headers_mut();
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+pub(super) fn set_cookie_for(
+    state: &ApiState,
+    response: &mut Response,
+    slug: &str,
+    session: &str,
+    clear: bool,
+) {
+    let path = if state.tunneled {
+        state
+            .tunnel
+            .public_endpoint()
+            .ok()
+            .flatten()
+            .map(|endpoint| endpoint.prefix)
+            .filter(|prefix| !prefix.is_empty())
+            .map(|prefix| format!("{}/", prefix.trim_end_matches('/')))
+            .unwrap_or_else(|| "/".into())
+    } else {
+        "/".into()
+    };
+    let secure = if state.tunneled { "; Secure" } else { "" };
     let value = format!(
-        "scimtest_chooser_{slug}={session}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax",
+        "scimtest_chooser_{slug}={session}; Path={path}; Max-Age={}; HttpOnly{secure}; SameSite=Lax",
         if clear { 0 } else { 30 * 24 * 60 * 60 }
     );
     if let Ok(value) = HeaderValue::from_str(&value) {
@@ -412,13 +449,22 @@ async fn logout(
     headers: HeaderMap,
     post: bool,
 ) -> Result<Response, ProtocolError> {
+    let state_for_cookie = state.clone();
     protocol(state.clone(),move |identity,_| {
         let outcome = identity.logout(&slug,&values,&cookie(&headers,&slug),&issuer(&state,&headers,&slug)?,!state.tunneled,post)?;
         match outcome {
-            Logout::Confirm { user } => Ok(Html(page("Sign out",&format!("<p>Sign out {}?</p><form method=post>{}<button name=confirm value=1>Sign out</button></form>",escape(&user),hidden(&values)))).into_response()),
+            Logout::Confirm { user, confirm_token } => {
+                let mut response = Html(page("Sign out",&format!("<p>Sign out {}?</p><form method=post>{}<input type=hidden name=\"confirm_token\" value=\"{}\"><button name=confirm value=1>Sign out</button></form>",escape(&user),hidden(&values),escape(&confirm_token)))).into_response();
+                apply_security_headers(&mut response);
+                Ok(response)
+            }
             Logout::Complete { redirect:uri,clear_cookie } => {
-                let mut response = uri.map(|uri| redirect(&uri)).unwrap_or_else(|| Html(page("Signed out","<p>Your session has ended.</p>")).into_response());
-                if clear_cookie { set_cookie(&mut response,&slug,"",true); }
+                let mut response = uri.map(|uri| redirect(&uri)).unwrap_or_else(|| {
+                    let mut resp = Html(page("Signed out","<p>Your session has ended.</p>")).into_response();
+                    apply_security_headers(&mut resp);
+                    resp
+                });
+                if clear_cookie { set_cookie_for(&state_for_cookie,&mut response,&slug,"",true); }
                 Ok(response)
             }
         }
@@ -436,7 +482,14 @@ fn hidden(values: &Parameters) -> String {
     values
         .iter()
         .filter(|(key, _)| {
-            !["user_id", "login_identifier", "continue_session", "confirm"].contains(&key.as_str())
+            ![
+                "user_id",
+                "login_identifier",
+                "continue_session",
+                "confirm",
+                "confirm_token",
+            ]
+            .contains(&key.as_str())
         })
         .map(|(key, value)| {
             format!(

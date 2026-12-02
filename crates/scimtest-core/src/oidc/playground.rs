@@ -9,6 +9,7 @@ pub struct PlaygroundInput {
     pub login_identifier: String,
     pub faults: Option<Faults>,
     pub refresh: bool,
+    pub refresh_scope: String,
 }
 
 pub async fn playground(
@@ -198,7 +199,11 @@ pub async fn playground(
     result["userinfo_status"] = json!(response.status().as_u16());
     result["userinfo"] =
         serde_json::from_slice(&read(response, 1 << 20).await?).map_err(Error::Json)?;
-    if input.refresh {
+    let refresh_scope = input.refresh_scope.trim().to_owned();
+    if input.refresh || !refresh_scope.is_empty() {
+        if let Some((_, previous_claims)) = decode_jwt(&token["id_token"]) {
+            result["previous_id_token_claims"] = previous_claims;
+        }
         let mut form = credentials;
         form.extend([
             ("grant_type".into(), "refresh_token".into()),
@@ -207,6 +212,10 @@ pub async fn playground(
                 token["refresh_token"].as_str().unwrap_or_default().into(),
             ),
         ]);
+        if !refresh_scope.is_empty() {
+            form.insert("scope".into(), refresh_scope.clone());
+            result["refresh_scope"] = json!(refresh_scope);
+        }
         let (status, refresh) = exchange(&client, &prefix, &form).await?;
         result["refresh_status"] = json!(status);
         if let Some((_, claims)) = decode_jwt(&refresh["id_token"]) {
