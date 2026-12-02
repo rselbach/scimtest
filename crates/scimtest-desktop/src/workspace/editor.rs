@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, TextArea, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, Checkbox, ControlSize, Dialog, ScrollBar, TextArea, TextInput,
+};
 use scimtest_core::model::OperationLog;
 
 use super::{
@@ -23,10 +25,28 @@ pub(crate) fn field(
     access: impl Fn(&mut Workspace) -> &mut TextEdit + 'static,
     ui: &Ui,
 ) -> El {
-    let mut heading = row()
-        .w_full()
-        .justify_between()
-        .child(font_text(label, 12.0, 400.0, ui.p.text, ui).a11y_hidden());
+    field_with_required(key, label, false, hint, placeholder, edit, access, ui)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn field_with_required(
+    key: impl Into<String>,
+    label: &'static str,
+    required: bool,
+    hint: &'static str,
+    placeholder: &'static str,
+    edit: &TextEdit,
+    access: impl Fn(&mut Workspace) -> &mut TextEdit + 'static,
+    ui: &Ui,
+) -> El {
+    let mut title = row()
+        .gap(4.0)
+        .center_y()
+        .child(font_text(label, 12.0, MEDIUM, ui.p.text, ui).a11y_hidden());
+    if required {
+        title = title.child(font_text("*", 12.0, SEMIBOLD, ui.p.danger, ui).a11y_hidden());
+    }
+    let mut heading = row().w_full().justify_between().center_y().child(title);
     if !hint.is_empty() {
         heading = heading.child(caption(hint, ui).a11y_hidden());
     }
@@ -34,7 +54,7 @@ pub(crate) fn field(
         .key(key.into())
         .grow(1.0)
         .min_w(0.0)
-        .gap(8.0)
+        .gap(6.0)
         .child(heading)
         .child(
             TextInput::new(edit)
@@ -52,7 +72,7 @@ pub(crate) fn two_columns(left: El, right: El) -> El {
     row()
         .w_full()
         .items_start()
-        .gap(16.0)
+        .gap(14.0)
         .child(left)
         .child(right)
 }
@@ -102,12 +122,13 @@ fn paragraph(key: &'static str, value: impl Into<String>, muted: bool, ui: &Ui) 
 impl Workspace {
     pub(super) fn editor(&self, ui: &Ui, layer: &mut Vec<El>) {
         let p = ui.p;
-        let Some(editor) = &self.editor else {
-            return;
-        };
         if self.account_locked() || self.account_open {
             return;
         }
+        self.sync_details_modal(ui, layer);
+        let Some(editor) = &self.editor else {
+            return;
+        };
         let title = match editor {
             Editor::Lifecycle(_) => "Run a lifecycle scenario".into(),
             Editor::Faults(_) => "Custom faults".into(),
@@ -146,7 +167,7 @@ impl Workspace {
             Editor::History { .. } => 960.0,
             _ => 640.0,
         };
-        let mut body = col().key("editor-body").w_full().gap(20.0).padding(20.0);
+        let mut body = col().key("editor-body").w_full().gap(16.0).padding(18.0);
         body = match editor {
             Editor::Lifecycle(form) => body.child(form.fields(self, ui, layer)),
             Editor::Faults(form) => body.child(form.fields(self, ui, layer)),
@@ -191,10 +212,24 @@ impl Workspace {
                             "This removes the environment and its entire directory."
                         }
                         DeleteTarget::User => {
-                            "This removes the user from this directory and its groups."
+                            if self
+                                .directory()
+                                .is_some_and(|directory| directory.tracks_scim())
+                            {
+                                "Delete this user from the active environment? The deletion will be scheduled for its next SCIM sync."
+                            } else {
+                                "This removes the user from this directory and its groups."
+                            }
                         }
                         DeleteTarget::Group => {
-                            "This removes the group. Its users stay in the directory."
+                            if self
+                                .directory()
+                                .is_some_and(|directory| directory.tracks_scim())
+                            {
+                                "Delete this group from the active environment? The deletion will be scheduled for its next SCIM sync."
+                            } else {
+                                "This removes the group. Its users stay in the directory."
+                            }
                         }
                     },
                     true,
@@ -222,9 +257,17 @@ impl Workspace {
                         "Restore the backup from {}? It contains {} user{} and {} group{}.",
                         backup.exported_at,
                         backup.state.users.len(),
-                        if backup.state.users.len() == 1 { "" } else { "s" },
+                        if backup.state.users.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        },
                         backup.state.groups.len(),
-                        if backup.state.groups.len() == 1 { "" } else { "s" },
+                        if backup.state.groups.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        },
                     ),
                     false,
                     ui,
@@ -267,7 +310,20 @@ impl Workspace {
             && !self.message.is_empty()
             && !matches!(editor, Editor::Faults(_) | Editor::Lifecycle(_))
         {
-            body = body.child(status_text("editor-error", &self.message, true, ui));
+            body = body.child(
+                el().role("alert")
+                    .w_full()
+                    .px(11.0)
+                    .py(9.0)
+                    .radius(6.0)
+                    .border(1.0, p.danger.alpha(0.30))
+                    .fill(p.danger_soft)
+                    .child(
+                        font_text(&self.message, 12.5, MEDIUM, p.danger, ui)
+                            .key("editor-error")
+                            .wrap(),
+                    ),
+            );
         }
         let mut dialog = Dialog::new("editor", title)
             .open(true)
@@ -279,11 +335,13 @@ impl Workspace {
                 col()
                     .key("editor-content")
                     .w_full()
+                    .min_h(0.0)
                     .max_h(560.0)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
                     })
-                    .child(body),
+                    .child(body)
+                    .scroll_bar(&ui.k),
             );
         if !subtitle.is_empty() {
             dialog = dialog.description(subtitle);
@@ -337,8 +395,8 @@ impl Workspace {
             .key("editor-footer")
             .w_full()
             .gap(8.0)
-            .px(20.0)
-            .py(16.0)
+            .px(18.0)
+            .py(14.0)
             .center_y();
         footer = match editor {
             Editor::Environment { settings, .. } => footer
@@ -387,7 +445,7 @@ impl Workspace {
         Some(footer)
     }
 
-    fn scim_enabled(&self) -> bool {
+    pub(super) fn scim_enabled(&self) -> bool {
         self.directory()
             .is_some_and(|directory| directory.environment.settings.scim_enabled)
     }
@@ -403,6 +461,7 @@ impl Workspace {
             .expanded(open)
             .focusable(true)
             .gap(6.0)
+            .py(2.0)
             .center_y()
             .cursor(rune::Cursor::Pointer)
             .child(
@@ -416,7 +475,7 @@ impl Workspace {
                 )
                 .color(p.accent),
             )
-            .child(font_text(label, 12.0, SEMIBOLD, p.accent, ui).a11y_hidden())
+            .child(font_text(label, 12.5, SEMIBOLD, p.accent, ui).a11y_hidden())
             .on_press(move |s: &mut Workspace| {
                 if !s.disclosures.remove(key) {
                     s.disclosures.insert(key);
@@ -435,48 +494,68 @@ impl Workspace {
         ui: &Ui,
         layer: &mut Vec<El>,
     ) -> El {
-        let input = |index: usize, label: &'static str, hint: &'static str, placeholder| {
-            field(
-                format!("field-{index}"),
-                label,
-                hint,
-                placeholder,
-                &fields[index],
-                move |s: &mut Workspace| user_field(s, index),
-                ui,
-            )
-        };
+        let p = ui.p;
+        let input =
+            |index: usize, label: &'static str, required: bool, hint: &'static str, placeholder| {
+                field_with_required(
+                    format!("field-{index}"),
+                    label,
+                    required,
+                    hint,
+                    placeholder,
+                    &fields[index],
+                    move |s: &mut Workspace| user_field(s, index),
+                    ui,
+                )
+            };
         let mut form = col()
             .key("user-form")
             .w_full()
-            .gap(12.0)
-            .child(two_columns(
-                input(
-                    3,
-                    "Username",
-                    "Uses email when left blank",
-                    "Defaults to email",
-                ),
-                input(2, "Email", "", "troy@greendale.edu"),
+            .gap(14.0)
+            .child(input(
+                3,
+                "Username",
+                false,
+                if id.is_none() {
+                    "Uses email when left blank"
+                } else {
+                    ""
+                },
+                "",
             ))
-            .child(two_columns(
-                input(0, "Given name", "", "Troy"),
-                input(1, "Family name", "Optional", "Barnes"),
-            ))
+            .child(input(2, "Email", true, "", ""))
+            .child(input(0, "Given name", true, "", ""))
+            .child(input(1, "Family name", false, "Optional", ""))
             .child(
-                Checkbox::new(active)
-                    .label("Active")
-                    .disabled(self.busy)
-                    .on_toggle(|s: &mut Workspace| {
-                        if let Some(Editor::User { active, .. }) = &mut s.editor {
-                            *active = !*active;
-                            s.editor_dirty = true;
-                        }
-                    })
-                    .build(&ui.k)
-                    .key("user-active"),
+                col()
+                    .w_full()
+                    .gap(6.0)
+                    .child(font_text("Status", 12.0, MEDIUM, p.text, ui))
+                    .child(
+                        row()
+                            .w_full()
+                            .px(11.0)
+                            .py(9.0)
+                            .radius(6.0)
+                            .border(1.0, p.line)
+                            .fill(p.soft)
+                            .child(
+                                Checkbox::new(active)
+                                    .label("Active (can sign in and provision as active)")
+                                    .disabled(self.busy)
+                                    .on_toggle(|s: &mut Workspace| {
+                                        if let Some(Editor::User { active, .. }) = &mut s.editor {
+                                            *active = !*active;
+                                            s.editor_dirty = true;
+                                        }
+                                    })
+                                    .build(&ui.k)
+                                    .key("user-active"),
+                            ),
+                    ),
             )
             .child(self.disclosure("user-enterprise", "Enterprise attributes", ui));
+
         if self.disclosures.contains("user-enterprise") {
             let manager_name = self
                 .directory()
@@ -522,24 +601,23 @@ impl Workspace {
                 col()
                     .key("user-enterprise-fields")
                     .w_full()
-                    .gap(16.0)
-                    .pl(12.0)
+                    .gap(12.0)
                     .child(two_columns(
-                        input(4, "Employee number", "", "GCC42"),
-                        input(5, "Cost center", "", "Air conditioning"),
+                        input(4, "Employee number", false, "", "GCC42"),
+                        input(8, "Department", false, "", "Film Studies"),
                     ))
                     .child(two_columns(
-                        input(6, "Organization", "", "Greendale Community College"),
-                        input(7, "Division", "", "Annex"),
+                        input(7, "Division", false, "", "Annex"),
+                        input(6, "Organization", false, "", "Greendale Community College"),
                     ))
                     .child(two_columns(
-                        input(8, "Department", "", "Film Studies"),
+                        input(5, "Cost center", false, "", "Air conditioning"),
                         col()
                             .key("manager")
                             .grow(1.0)
                             .min_w(0.0)
-                            .gap(8.0)
-                            .child(font_text("Manager", 12.0, 400.0, ui.p.text, ui).a11y_hidden())
+                            .gap(6.0)
+                            .child(font_text("Manager", 12.0, MEDIUM, ui.p.text, ui).a11y_hidden())
                             .child(
                                 dropdown(
                                     self,
@@ -553,7 +631,14 @@ impl Workspace {
                                 )
                                 .label(format!("Manager: {manager_name}")),
                             ),
-                    )),
+                    ))
+                    .child(
+                        caption(
+                            "Sent in the SCIM enterprise extension, as OIDC claims with the profile scope, and as SAML attributes.",
+                            ui,
+                        )
+                        .wrap(),
+                    ),
             );
         }
         form = form.child(self.disclosure("user-custom", "Custom attributes", ui));
@@ -562,19 +647,25 @@ impl Workspace {
                 col()
                     .key("user-custom-fields")
                     .w_full()
-                    .gap(8.0)
-                    .pl(12.0)
-                    .child(caption("One name=value per line.", ui))
+                    .gap(6.0)
+                    .child(font_text("Attributes", 12.0, MEDIUM, p.text, ui))
                     .child(
                         TextArea::new(attributes)
                             .width(None)
                             .label("Custom attributes (one name=value per line)")
-                            .placeholder("role=student")
-                            .auto_grow(3, 6)
+                            .placeholder("role=student\ncampus=Greendale")
+                            .auto_grow(4, 6)
                             .on_edit(user_attributes)
                             .on_change(|s: &mut Workspace, _: &mut Tx| s.editor_dirty = true)
                             .build(&ui.k)
                             .key("attributes"),
+                    )
+                    .child(
+                        caption(
+                            "One name=value per line. Sent as OIDC claims with the profile scope and as SAML attributes. SCIM does not send them.",
+                            ui,
+                        )
+                        .wrap(),
                     ),
             );
         }
@@ -610,8 +701,15 @@ impl Workspace {
             })
             .copied()
             .collect::<Vec<_>>();
+        let limit = if self.scim_view.group_member_limit == 0 {
+            20
+        } else {
+            self.scim_view.group_member_limit
+        };
+        let visible = matching.iter().take(limit).copied().collect::<Vec<_>>();
+
         let mut grid = row().key("member-grid").w_full().flex_wrap().padding(4.0);
-        for user in &matching {
+        for user in &visible {
             let id = user.id.clone();
             let checked = members.contains(&id);
             let name_text = format!("{} {}", user.fields.given_name, user.fields.family_name);
@@ -631,9 +729,9 @@ impl Workspace {
                     .child(
                         row()
                             .w_full()
-                            .gap(12.0)
-                            .center_y()
-                            .padding(12.0)
+                            .gap(10.0)
+                            .items_start()
+                            .padding(10.0)
                             .radius(6.0)
                             .border(1.0, p.line)
                             .fill(p.card)
@@ -659,8 +757,9 @@ impl Workspace {
                                 col()
                                     .grow(1.0)
                                     .min_w(0.0)
+                                    .gap(2.0)
                                     .child(
-                                        font_text(name_text, 13.0, SEMIBOLD, p.text, ui).truncate(),
+                                        font_text(name_text, 12.5, MEDIUM, p.strong, ui).truncate(),
                                     )
                                     .child(caption(detail, ui).truncate()),
                             ),
@@ -670,20 +769,96 @@ impl Workspace {
         if total == 0 {
             grid = grid.child(
                 font_text(
-                    "Add users to this environment first.",
-                    13.0,
+                    "No users available — create one first.",
+                    12.5,
                     400.0,
                     p.muted,
                     ui,
                 )
                 .w_full()
-                .padding(12.0),
+                .padding(18.0),
+            );
+        } else if matching.is_empty() {
+            grid = grid.child(
+                font_text("No users match this search.", 12.5, 400.0, p.muted, ui)
+                    .w_full()
+                    .padding(18.0),
             );
         }
+
+        let mut member_section = col()
+            .w_full()
+            .gap(6.0)
+            .child(font_text("Members", 12.0, MEDIUM, p.text, ui))
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(
+                        TextInput::new(search)
+                            .label("Search group members")
+                            .placeholder("Search users")
+                            .width(None)
+                            .on_edit(group_search)
+                            .build(&ui.k)
+                            .key("member-search")
+                            .grow(1.0),
+                    )
+                    .child(
+                        font_text(
+                            format!(
+                                "Showing {} of {} · {} selected",
+                                visible.len(),
+                                matching.len(),
+                                members.len()
+                            ),
+                            11.5,
+                            400.0,
+                            p.muted,
+                            ui,
+                        )
+                        .key("member-count"),
+                    ),
+            )
+            .child(
+                col()
+                    .key("member-scroll")
+                    .w_full()
+                    .min_h(0.0)
+                    .max_h(320.0)
+                    .radius(6.0)
+                    .border(1.0, p.line)
+                    .fill(p.soft)
+                    .clip_rounded(6.0)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(grid)
+                    .scroll_bar(&ui.k),
+            );
+        if matching.len() > visible.len() {
+            member_section = member_section.child(
+                Button::new("Show more")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut Workspace| {
+                        let current = if s.scim_view.group_member_limit == 0 {
+                            20
+                        } else {
+                            s.scim_view.group_member_limit
+                        };
+                        s.scim_view.group_member_limit = current + 20;
+                    })
+                    .build(&ui.k)
+                    .key("member-more"),
+            );
+        }
+
         col()
             .key("group-form")
             .w_full()
-            .gap(16.0)
+            .gap(14.0)
             .child(field(
                 "group-name",
                 "Group name",
@@ -693,56 +868,7 @@ impl Workspace {
                 group_name,
                 ui,
             ))
-            .child(
-                col()
-                    .w_full()
-                    .gap(8.0)
-                    .child(font_text("Members", 12.0, 400.0, p.text, ui))
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(12.0)
-                            .center_y()
-                            .child(
-                                TextInput::new(search)
-                                    .label("Search users")
-                                    .placeholder("Search users")
-                                    .width(None)
-                                    .on_edit(group_search)
-                                    .build(&ui.k)
-                                    .key("member-search")
-                                    .grow(1.0),
-                            )
-                            .child(
-                                font_text(
-                                    format!(
-                                        "Showing {} of {total} · {} selected",
-                                        matching.len(),
-                                        members.len()
-                                    ),
-                                    12.0,
-                                    400.0,
-                                    p.muted,
-                                    ui,
-                                )
-                                .key("member-count"),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .key("member-scroll")
-                            .w_full()
-                            .max_h(300.0)
-                            .radius(6.0)
-                            .border(1.0, p.line)
-                            .fill(p.soft)
-                            .clip_rounded(6.0)
-                            .scroll(ScrollSpec {
-                                stick_bottom: false,
-                            })
-                            .child(grid),
-                    ),
-            )
+            .child(member_section)
     }
 
     fn history_entries(&self, entries: &[OperationLog], expanded: &BTreeSet<usize>, ui: &Ui) -> El {
