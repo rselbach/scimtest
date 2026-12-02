@@ -27,7 +27,7 @@ fn lifecycle_field(s: &mut Workspace, index: usize) -> &mut TextEdit {
     }
 }
 
-fn user_label(user: &scimtest_core::model::User) -> String {
+pub(super) fn user_label(user: &scimtest_core::model::User) -> String {
     format!(
         "{} {} ({}){}",
         user.fields.given_name,

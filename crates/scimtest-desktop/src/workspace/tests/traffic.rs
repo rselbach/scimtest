@@ -48,14 +48,9 @@ impl Traffic {
         }
     }
 
-    /// Fetches the environment's OIDC discovery document, as a relying party would.
-    fn discover(&self) {
+    fn send(&self, request: String) -> String {
         let address = self.address;
-        let request = format!(
-            "GET /oidc/{}/.well-known/openid-configuration HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n",
-            self.slug
-        );
-        let response = self.fixture.state().executor.block_on(async move {
+        self.fixture.state().executor.block_on(async move {
             let mut stream = tokio::net::TcpStream::connect(address)
                 .await
                 .expect("connect to the protocol endpoints");
@@ -69,9 +64,40 @@ impl Traffic {
                 .await
                 .expect("read the response");
             response
-        });
+        })
+    }
+
+    /// Fetches the environment's OIDC discovery document, as a relying party would.
+    fn discover(&self) {
+        let address = self.address;
+        let response = self.send(format!(
+            "GET /oidc/{}/.well-known/openid-configuration HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n",
+            self.slug
+        ));
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     }
+
+    /// Sends an invalid token request to produce an OIDC 400 error exchange.
+    fn token_error(&self) {
+        let address = self.address;
+        let response = self.send(format!(
+            "POST /oidc/{}/token HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            self.slug
+        ));
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+    }
+}
+
+fn menu_item(fixture: &Fixture, label: &str) -> String {
+    fixture
+        .rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element.label.as_deref() == Some(label) && element.role.starts_with("menuitem")
+        })
+        .and_then(|element| element.key)
+        .unwrap_or_else(|| panic!("no menu item {label}"))
 }
 
 #[test]
@@ -112,7 +138,7 @@ fn recording_lists_oidc_exchanges_and_clearing_empties_the_list() {
 }
 
 #[test]
-fn the_selected_exchange_stays_selected_as_new_ones_arrive() {
+fn user_toggled_open_exchanges_stay_open_as_new_ones_arrive() {
     let mut traffic = Traffic::new();
     traffic.fixture.click("record");
     traffic
@@ -123,23 +149,67 @@ fn the_selected_exchange_stays_selected_as_new_ones_arrive() {
     traffic.fixture.wait("two exchanges", |state| {
         !state.traffic.refreshing && state.traffic.snapshot.entries.len() == 2
     });
-    traffic.fixture.click("traffic-entry-1");
-    assert_eq!(traffic.fixture.state().traffic.selected, 1);
-    let selected = traffic.fixture.state().traffic.snapshot.entries[1].clone();
+    let initial_entries = traffic.fixture.state().traffic.snapshot.parsed_entries();
+    assert!(
+        traffic
+            .fixture
+            .state()
+            .traffic
+            .open_keys
+            .contains(&initial_entries[0].key),
+        "newest entry starts expanded"
+    );
+    assert!(
+        !traffic
+            .fixture
+            .state()
+            .traffic
+            .open_keys
+            .contains(&initial_entries[1].key)
+    );
+    traffic.fixture.click("traffic-entry-0/summary");
+    traffic.fixture.click("traffic-entry-1/summary");
+    assert!(
+        traffic
+            .fixture
+            .state()
+            .traffic
+            .open_keys
+            .contains(&initial_entries[1].key)
+    );
+    let kept_raw = initial_entries[1].raw.clone();
+
     traffic.discover();
     traffic.fixture.wait("a third exchange", |state| {
         !state.traffic.refreshing && state.traffic.snapshot.entries.len() == 3
     });
-    let state = traffic.fixture.state();
-    assert_eq!(state.traffic.selected, 2, "newest first pushes it down");
-    assert_eq!(state.traffic.snapshot.entries[2], selected);
+    let updated_entries = traffic.fixture.state().traffic.snapshot.parsed_entries();
+    assert_eq!(updated_entries[2].raw, kept_raw);
+    assert!(
+        traffic
+            .fixture
+            .state()
+            .traffic
+            .open_keys
+            .contains(&updated_entries[2].key),
+        "newest first pushes entry down while keeping it expanded"
+    );
+    assert!(
+        !traffic
+            .fixture
+            .state()
+            .traffic
+            .open_keys
+            .contains(&updated_entries[0].key)
+    );
 }
 
 #[test]
-fn raw_secrets_need_recording_first() {
+fn raw_secrets_need_recording_first_and_show_warning_when_enabled() {
     let mut traffic = Traffic::new();
     traffic.fixture.click("secrets");
     assert!(!traffic.fixture.state().traffic.snapshot.record_secrets);
+    assert!(!traffic.fixture.has("traffic-secrets-warning"));
     traffic.fixture.click("record");
     traffic
         .fixture
@@ -148,6 +218,7 @@ fn raw_secrets_need_recording_first() {
     traffic.fixture.wait("secret recording", |state| {
         state.traffic.snapshot.record_secrets
     });
+    assert!(traffic.fixture.has("traffic-secrets-warning"));
     traffic.fixture.click("record");
     traffic.fixture.wait("recording to stop", |state| {
         !state.traffic.refreshing && !state.traffic.snapshot.record
@@ -156,4 +227,72 @@ fn raw_secrets_need_recording_first() {
         !traffic.fixture.state().traffic.snapshot.record_secrets,
         "stopping recording also stops recording secrets"
     );
+    assert!(!traffic.fixture.has("traffic-secrets-warning"));
+}
+
+#[test]
+fn filtering_by_query_and_protocol_filters_entries() {
+    let mut traffic = Traffic::new();
+    traffic.fixture.click("record");
+    traffic
+        .fixture
+        .wait("recording", |state| state.traffic.snapshot.record);
+    traffic.discover();
+    traffic.token_error();
+    traffic.fixture.wait("two exchanges", |state| {
+        !state.traffic.refreshing && state.traffic.snapshot.entries.len() == 2
+    });
+
+    traffic.fixture.click("traffic-filter-kind");
+    let errors_item = menu_item(&traffic.fixture, "Errors (4xx/5xx)");
+    traffic.fixture.click(&errors_item);
+    assert!(traffic.fixture.has("traffic-entry-0"));
+    assert!(!traffic.fixture.has("traffic-entry-1"));
+
+    traffic.fixture.click("traffic-filter-kind");
+    let saml_item = menu_item(&traffic.fixture, "SAML");
+    traffic.fixture.click(&saml_item);
+    assert!(traffic.fixture.has("traffic-filter-empty"));
+
+    traffic.fixture.click("traffic-filter-kind");
+    let all_item = menu_item(&traffic.fixture, "All protocols");
+    traffic.fixture.click(&all_item);
+    traffic.fixture.click("traffic-filter-query");
+    traffic.fixture.type_text("openid-configuration");
+    assert!(traffic.fixture.has("traffic-entry-0"));
+    assert!(!traffic.fixture.has("traffic-entry-1"));
+}
+
+#[test]
+fn pause_auto_refresh_freezes_live_updates_until_resumed() {
+    let mut traffic = Traffic::new();
+    traffic.fixture.click("pause");
+    assert!(
+        !traffic.fixture.state().traffic.paused,
+        "pause requires recording to be on"
+    );
+    traffic.fixture.click("record");
+    traffic
+        .fixture
+        .wait("recording", |state| state.traffic.snapshot.record);
+    traffic.discover();
+    traffic.fixture.wait("first exchange", |state| {
+        !state.traffic.refreshing && state.traffic.snapshot.entries.len() == 1
+    });
+
+    traffic.fixture.click("pause");
+    assert!(traffic.fixture.state().traffic.paused);
+    traffic.discover();
+    traffic.fixture.land();
+    assert_eq!(
+        traffic.fixture.state().traffic.snapshot.entries.len(),
+        1,
+        "live updates are paused"
+    );
+
+    traffic.fixture.click("pause");
+    assert!(!traffic.fixture.state().traffic.paused);
+    traffic.fixture.wait("resumed refresh", |state| {
+        !state.traffic.refreshing && state.traffic.snapshot.entries.len() == 2
+    });
 }
