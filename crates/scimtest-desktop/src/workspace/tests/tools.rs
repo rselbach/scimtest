@@ -230,6 +230,16 @@ fn restoring_refuses_a_backup_of_another_environment() {
 }
 
 #[test]
+fn bulk_tools_renders_in_shell_panel_with_four_tool_cards() {
+    let fixture = tools();
+    assert!(fixture.has("bulk-tools-panel"));
+    assert!(fixture.has("tool-seed"));
+    assert!(fixture.has("tool-create"));
+    assert!(fixture.has("tool-bulk"));
+    assert!(fixture.has("tool-backup"));
+}
+
+#[test]
 fn cancelling_a_file_dialog_changes_nothing() {
     let mut fixture = tools();
     reveal_and_click(&mut fixture, "restore");
