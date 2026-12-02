@@ -188,13 +188,21 @@ impl Workspace {
                     "activate-all",
                     "Activate all",
                     ButtonVariant::Outline,
-                    |s, _| s.set_all_active(true),
+                    |s, _| {
+                        s.open_editor(Editor::ConfirmTool {
+                            action: "activate-all",
+                        })
+                    },
                 ))
                 .child(button(
                     "deactivate-all",
                     "Deactivate all",
                     ButtonVariant::Outline,
-                    |s, _| s.set_all_active(false),
+                    |s, _| {
+                        s.open_editor(Editor::ConfirmTool {
+                            action: "deactivate-all",
+                        })
+                    },
                 ))
                 .child(button(
                     "delete-all",
@@ -297,16 +305,6 @@ impl Workspace {
             })?;
             let result = store.create_users(&environment, count, &domain)?;
             Ok((format!("Created {} users", result.users_changed), None))
-        });
-    }
-
-    fn set_all_active(&mut self, active: bool) {
-        let Some(environment) = self.selected.clone() else {
-            return;
-        };
-        self.command(move |store| {
-            let result = store.set_all_active(&environment, active)?;
-            Ok((format!("Changed {} users", result.users_changed), None))
         });
     }
 

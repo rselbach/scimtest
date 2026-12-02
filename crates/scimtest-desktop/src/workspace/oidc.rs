@@ -12,12 +12,10 @@ pub(super) mod view;
 pub(super) struct Inspector {
     pub user: String,
     pub login_identifier: TextEdit,
-    #[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
     pub mfa: bool,
     pub keys: Vec<scimtest_core::signing::SigningKeyView>,
     pub fault: &'static str,
     pub refresh: bool,
-    #[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
     pub refresh_scope: TextEdit,
     pub result: Option<Value>,
     pub inspections: Vec<Value>,
@@ -128,10 +126,7 @@ impl Workspace {
                 }
                 match result {
                     Ok(message) => {
-                        if matches!(
-                            view.editor,
-                            Some(super::Editor::Faults(_) | super::Editor::Lifecycle(_))
-                        ) {
+                        if matches!(view.editor, Some(super::Editor::Lifecycle(_))) {
                             view.close_editor();
                         }
                         if !message.is_empty() {
@@ -150,7 +145,6 @@ impl Workspace {
         self.execute_oidc_playground(false, String::new());
     }
 
-    #[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
     pub(super) fn run_oidc_refresh(&mut self) {
         let scope = self.oidc.refresh_scope.text.trim().to_owned();
         self.execute_oidc_playground(true, scope);

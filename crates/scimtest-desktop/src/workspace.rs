@@ -32,7 +32,6 @@ pub enum Tab {
     Environments,
     Oidc,
     Saml,
-    Scim,
     Traffic,
     Resilience,
     Lifecycle,
@@ -50,7 +49,6 @@ pub enum WorkspacePanel {
 
 pub enum Editor {
     Lifecycle(Box<lifecycle::Form>),
-    Faults(Box<faults::Form>),
     Environment {
         id: Option<String>,
         name: TextEdit,
@@ -273,11 +271,19 @@ impl Workspace {
         view.watch();
         if view.selected.is_none() {
             view.edit_environment(None);
-        } else if view.directory().is_some_and(|directory| {
-            directory.environment.settings.supports_oidc()
-                || directory.environment.settings.supports_saml()
-        }) {
-            view.refresh_identity();
+        } else {
+            if view
+                .directory()
+                .is_some_and(|directory| directory.environment.settings.scim_enabled)
+            {
+                view.refresh_scim();
+            }
+            if view.directory().is_some_and(|directory| {
+                directory.environment.settings.supports_oidc()
+                    || directory.environment.settings.supports_saml()
+            }) {
+                view.refresh_identity();
+            }
         }
         view
     }
@@ -382,7 +388,9 @@ impl Workspace {
         self.executor.spawn(async move {
             while scim_changes.changed().await.is_ok() {
                 lander.send(|view, _| {
-                    if view.tab != Tab::Scim {
+                    if !matches!(view.tab, Tab::Users | Tab::Groups)
+                        && view.panel != Some(WorkspacePanel::SyncTrace)
+                    {
                         return false;
                     }
                     if view.busy {
@@ -473,7 +481,6 @@ impl Workspace {
                 Tab::Environments
                 | Tab::Oidc
                 | Tab::Saml
-                | Tab::Scim
                 | Tab::Traffic
                 | Tab::Resilience
                 | Tab::Lifecycle => BTreeSet::new(),
@@ -756,7 +763,6 @@ impl Workspace {
     fn select_environment(&mut self, id: String) {
         self.selected = Some(id);
         let enabled = self.directory().is_some_and(|directory| match self.tab {
-            Tab::Scim => directory.environment.settings.scim_enabled,
             Tab::Oidc => directory.environment.settings.supports_oidc(),
             Tab::Saml => directory.environment.settings.supports_saml(),
             Tab::Resilience => {
@@ -773,7 +779,11 @@ impl Workspace {
         self.scim_view = Default::default();
         self.resilience = Default::default();
         self.lifecycle = Default::default();
-        if self.tab == Tab::Scim {
+        if matches!(self.tab, Tab::Users | Tab::Groups)
+            && self
+                .directory()
+                .is_some_and(|directory| directory.environment.settings.scim_enabled)
+        {
             self.refresh_scim();
         }
         if self.tab.shows_identity()
@@ -807,7 +817,11 @@ impl Workspace {
         self.open_menu = None;
         self.update_popover_open = false;
         self.message.clear();
-        if tab == Tab::Scim {
+        if matches!(tab, Tab::Users | Tab::Groups)
+            && self
+                .directory()
+                .is_some_and(|directory| directory.environment.settings.scim_enabled)
+        {
             self.refresh_scim();
         }
         if tab.shows_identity() {
@@ -849,7 +863,16 @@ impl Workspace {
             return;
         }
         match self.tab {
-            Tab::Scim => self.refresh_scim(),
+            Tab::Users | Tab::Groups => {
+                if self
+                    .directory()
+                    .is_some_and(|directory| directory.environment.settings.scim_enabled)
+                {
+                    self.refresh_scim();
+                } else {
+                    self.command(|_| Ok(("Refreshed".into(), None)));
+                }
+            }
             Tab::Traffic => self.refresh_traffic(),
             Tab::Oidc | Tab::Saml | Tab::Resilience | Tab::Lifecycle => self.refresh_identity(),
             _ => self.command(|_| Ok(("Refreshed".into(), None))),
@@ -871,19 +894,6 @@ impl Workspace {
         let environment = self.selected.clone().unwrap_or_default();
         match &self.editor {
             Some(Editor::Lifecycle(_)) => self.save_lifecycle(),
-            Some(Editor::Faults(form)) => {
-                let faults = match form.values() {
-                    Ok(faults) => faults,
-                    Err(error) => {
-                        self.fail(error.to_string());
-                        return;
-                    }
-                };
-                self.identity_command(move |identity, id| {
-                    identity.arm_faults(&id, faults)?;
-                    Ok("Custom faults armed for the next matching flow".into())
-                });
-            }
             Some(Editor::Environment {
                 id,
                 name,
@@ -1077,10 +1087,11 @@ impl Workspace {
             Some(Editor::ConfirmTool { action }) => {
                 let action = *action;
                 self.command(move |store| {
-                    let result = if action == "clear-local" {
-                        store.clear_directory(&environment)?
-                    } else {
-                        store.delete_all_users(&environment)?
+                    let result = match action {
+                        "clear-local" => store.clear_directory(&environment)?,
+                        "activate-all" => store.set_all_active(&environment, true)?,
+                        "deactivate-all" => store.set_all_active(&environment, false)?,
+                        _ => store.delete_all_users(&environment)?,
                     };
                     Ok((
                         format!(
@@ -1110,14 +1121,42 @@ impl Tab {
 type Scene = (&'static str, fn(&mut Workspace));
 
 pub const SCENES: &[Scene] = &[
+    ("users", |s| s.show_tab(Tab::Users)),
     ("groups", |s| s.show_tab(Tab::Groups)),
-    ("environments", |s| s.show_tab(Tab::Environments)),
+    ("environments", |s| {
+        s.show_tab(Tab::Environments);
+        if let Some(dir) = s.directories.first() {
+            s.scim_view.expanded_envs.insert(dir.environment.id.clone());
+        }
+    }),
     ("oidc", |s| s.show_tab(Tab::Oidc)),
+    ("oidc-playground", |s| {
+        s.show_tab(Tab::Oidc);
+        s.open_panel(WorkspacePanel::OidcPlayground);
+    }),
     ("saml", |s| s.show_tab(Tab::Saml)),
-    ("scim", |s| s.show_tab(Tab::Scim)),
     ("traffic", |s| s.show_tab(Tab::Traffic)),
     ("traffic-sample", |s| s.show_traffic_sample()),
-    ("resilience", |s| s.show_tab(Tab::Resilience)),
+    ("resilience", |s| {
+        s.show_tab(Tab::Resilience);
+        if let Some(id) = s.selected.clone()
+            && let Ok(presets) = s.identity.resilience_presets(&id)
+        {
+            s.resilience.presets = presets;
+        }
+    }),
+    ("resilience-armed", |s| {
+        s.show_tab(Tab::Resilience);
+        if let Some(id) = s.selected.clone() {
+            let _ = s.identity.arm_resilience(&id, "token-outage", 2);
+            if let Ok(presets) = s.identity.resilience_presets(&id) {
+                s.resilience.presets = presets;
+            }
+            if let Ok(run) = s.identity.resilience_run(&id) {
+                s.resilience.run = run;
+            }
+        }
+    }),
     ("lifecycle", |s| s.show_tab(Tab::Lifecycle)),
     ("account", |s| s.account_open = true),
     ("account-authorizing", |s| {

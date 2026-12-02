@@ -37,16 +37,6 @@ pub static CHEVRON_DOWN: Icon = Icon {
     view: 16.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="m4 6 4 4 4-4"/>"#,
 };
-pub static HISTORY: Icon = Icon {
-    name: "scimtest-history",
-    view: 16.0,
-    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" cx="8" cy="8" r="5.5"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 5v3.2l2 1.3"/>"#,
-};
-pub static RESTORE: Icon = Icon {
-    name: "scimtest-restore",
-    view: 16.0,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M3 8a5 5 0 1 0 1.5-3.6M3 2.5v3h3"/>"#,
-};
 pub static CIRCLE_CHECK: Icon = Icon {
     name: "scimtest-circle-check",
     view: 16.0,

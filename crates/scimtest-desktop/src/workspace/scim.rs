@@ -9,8 +9,8 @@ use scimtest_core::{
 };
 
 use super::{
-    Editor, Tab, Workspace,
-    view::{Choice, badge_pill, code_block, dropdown, empty, font_text, rule},
+    Editor, Tab, Workspace, WorkspacePanel,
+    view::{Choice, badge_pill, code_block, dropdown, font_text, rule},
 };
 use crate::theme::{BOLD, MEDIUM, SEMIBOLD, Ui};
 
@@ -31,18 +31,6 @@ pub(super) struct Inspector {
     pub confirm: Option<ScimConfirm>,
     pub expanded_envs: BTreeSet<String>,
     pub group_member_limit: usize,
-}
-
-fn sync_card(key: impl Into<String>, label: String, ui: &Ui) -> El {
-    col()
-        .key(key.into())
-        .role("group")
-        .label(label)
-        .w_full()
-        .padding(16.0)
-        .fill(ui.p.card)
-        .radius(11.0)
-        .border(1.0, ui.p.line)
 }
 
 fn sync_plan_title(plan: &[PlanEntry]) -> String {
@@ -337,9 +325,11 @@ impl Workspace {
                     Err(error) => view.fail(error.to_string()),
                 }
                 view.refresh_scim();
-                // Keep progress and completion synced on Users/Groups tabs even when the
-                // workspace watcher only listens on Tab::Scim.
-                if ok && matches!(action, "sync" | "reconcile" | "push") && view.tab != Tab::Scim {
+                if ok
+                    && matches!(action, "sync" | "reconcile" | "push")
+                    && !matches!(view.tab, Tab::Users | Tab::Groups)
+                    && view.panel != Some(WorkspacePanel::SyncTrace)
+                {
                     let service = view.scim_service.clone();
                     let lander = view.lander.clone();
                     let watch_id = id.clone();
@@ -885,7 +875,6 @@ impl Workspace {
     }
 
     /// Standalone sync trace panel body (`Last sync trace`), usable from `WorkspacePanel::SyncTrace`.
-    #[allow(dead_code)]
     pub(super) fn sync_trace_panel(&self, ui: &Ui) -> El {
         let p = ui.p;
         let k = &ui.k;
@@ -936,261 +925,5 @@ impl Workspace {
                     .child(code_block("trace-payload", content, ui))
                     .scroll_bar(k),
             )
-    }
-
-    pub(super) fn scim_inspector(&self, ui: &Ui, _layer: &mut Vec<El>) -> El {
-        let k = &ui.k;
-        let p = ui.p;
-        let running = self.scim_running();
-        let mut controls = row().gap(8.0).center_y();
-        for (action, label) in [
-            ("reconcile", "Reconcile all"),
-            ("discover", "Discover capabilities"),
-            ("test", "Test connection"),
-            ("preview", "Preview remote import"),
-            ("reset", "Reset tracking"),
-        ] {
-            controls = controls.child(
-                Button::new(label)
-                    .disabled(self.busy || running)
-                    .on_press(move |s: &mut Workspace| s.scim_action(action, None))
-                    .build(k)
-                    .key(action),
-            );
-        }
-        controls = controls.child(
-            Button::new("Cancel")
-                .disabled(self.busy || !running)
-                .on_press(|s: &mut Workspace| s.scim_action("cancel", None))
-                .build(k)
-                .key("cancel-sync"),
-        );
-        let mut body = col().key("scim-body").w_full().gap(16.0).child(controls);
-        if let Some(job) = &self.scim_view.job {
-            let mut panel = sync_card(
-                "scim-job",
-                format!(
-                    "SCIM job: {} of {} processed, {} percent. {}",
-                    job.processed, job.total, job.percent, job.message
-                ),
-                ui,
-            )
-            .gap(8.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .center_y()
-                    .child(
-                        font_text(
-                            if job.running {
-                                "Sync running"
-                            } else if job.success {
-                                "Sync completed"
-                            } else {
-                                "Sync stopped"
-                            },
-                            13.0,
-                            SEMIBOLD,
-                            p.text,
-                            ui,
-                        )
-                        .key("job-title")
-                        .grow(1.0),
-                    )
-                    .child(font_text(
-                        format!("{} / {} · {}%", job.processed, job.total, job.percent),
-                        13.0,
-                        400.0,
-                        p.text,
-                        ui,
-                    )),
-            )
-            .child(progress_bar(
-                job,
-                if job.done && !job.success {
-                    p.danger
-                } else {
-                    p.accent
-                },
-                ui,
-            ))
-            .child(
-                font_text(job.message.clone(), 13.0, 400.0, p.text, ui)
-                    .key("job-message")
-                    .wrap(),
-            );
-            if !job.current.is_empty() {
-                panel = panel.child(
-                    font_text(job.current.clone(), 13.0, 400.0, p.muted, ui)
-                        .key("job-current")
-                        .wrap(),
-                );
-            }
-            body = body.child(panel);
-        }
-        if let Some(preview) = &self.scim_view.preview {
-            body = body.child(
-                sync_card(
-                    "scim-import-preview",
-                    format!(
-                        "Remote import preview: {} added, {} updated, {} removed. {}",
-                        preview.added, preview.updated, preview.removed, preview.status
-                    ),
-                    ui,
-                )
-                .gap(12.0)
-                .child(font_text(
-                    "Remote import preview",
-                    13.0,
-                    SEMIBOLD,
-                    p.text,
-                    ui,
-                ))
-                .child(font_text(
-                    format!(
-                        "{} added · {} updated · {} removed",
-                        preview.added, preview.updated, preview.removed
-                    ),
-                    13.0,
-                    400.0,
-                    p.text,
-                    ui,
-                ))
-                .child(font_text(preview.status.clone(), 13.0, 400.0, p.muted, ui).wrap())
-                .child(
-                    Button::new("Apply remote directory")
-                        .variant(ButtonVariant::Contrast)
-                        .disabled(self.busy || running)
-                        .on_press(|s: &mut Workspace| s.scim_action("apply", None))
-                        .build(k)
-                        .key("apply-scim-import"),
-                ),
-            );
-        }
-        body = body.child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .child(font_text("Pending changes", 13.0, SEMIBOLD, p.text, ui).grow(1.0))
-                .child(
-                    Button::new("Refresh")
-                        .variant(ButtonVariant::Ghost)
-                        .disabled(self.busy)
-                        .on_press(|s: &mut Workspace| s.refresh_scim())
-                        .build(k)
-                        .key("refresh-scim"),
-                )
-                .child(
-                    Button::new("View request trace")
-                        .variant(ButtonVariant::Ghost)
-                        .disabled(self.scim_view.traces.is_empty())
-                        .on_press(|s: &mut Workspace| s.show_scim_trace())
-                        .build(k)
-                        .key("scim-trace"),
-                ),
-        );
-        if self.scim_view.plan.is_empty() {
-            body = body.child(
-                empty(
-                    "No pending changes. Reconcile to check the remote directory for drift.",
-                    ui,
-                )
-                .key("scim-plan-empty"),
-            );
-        }
-        let mut plan = col().key("scim-plan").w_full().gap(8.0);
-        for entry in &self.scim_view.plan {
-            let target = (entry.resource_type.clone(), entry.resource_id.clone());
-            plan = plan.child(
-                row()
-                    .key(format!(
-                        "change-{}-{}",
-                        entry.resource_type, entry.resource_id
-                    ))
-                    .role("group")
-                    .label(format!(
-                        "{} {}: {}",
-                        entry.operation, entry.resource_type, entry.label
-                    ))
-                    .w_full()
-                    .gap(16.0)
-                    .padding(12.0)
-                    .center_y()
-                    .fill(p.card)
-                    .radius(6.0)
-                    .child(
-                        font_text(entry.operation.clone(), 13.0, 400.0, p.accent, ui)
-                            .w(72.0)
-                            .truncate(),
-                    )
-                    .child(
-                        font_text(entry.resource_type.clone(), 13.0, 400.0, p.muted, ui)
-                            .w(54.0)
-                            .truncate(),
-                    )
-                    .child(
-                        font_text(entry.label.clone(), 13.0, 400.0, p.text, ui)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(
-                        Button::new("Push")
-                            .variant(ButtonVariant::Ghost)
-                            .disabled(self.busy || running)
-                            .on_press(move |s: &mut Workspace| {
-                                s.scim_action("push", Some(target.clone()))
-                            })
-                            .build(k)
-                            .label(format!("Push {} to SCIM", entry.label))
-                            .key("push-resource"),
-                    ),
-            );
-        }
-        if !self.scim_view.plan.is_empty() {
-            body = body.child(plan);
-        }
-        if let Some(job) = &self.scim_view.job {
-            body = body.child(font_text("Progress", 13.0, SEMIBOLD, p.text, ui).pt(12.0));
-            let mut events = col().key("scim-events").w_full();
-            for (index, event) in job.events.iter().enumerate().rev().take(100) {
-                let mut item = col()
-                    .key(format!("scim-event-{index}"))
-                    .role("group")
-                    .label(format!(
-                        "{} {}: {}. {}",
-                        event.operation, event.label, event.phase, event.detail
-                    ))
-                    .w_full()
-                    .gap(4.0)
-                    .padding(12.0)
-                    .child(
-                        font_text(
-                            format!("{} · {} · {}", event.operation, event.label, event.phase),
-                            13.0,
-                            400.0,
-                            p.text,
-                            ui,
-                        )
-                        .wrap(),
-                    );
-                if !event.detail.is_empty() {
-                    item = item
-                        .child(font_text(event.detail.clone(), 13.0, 400.0, p.muted, ui).wrap());
-                }
-                events = events.child(item).child(rule(p));
-            }
-            body = body.child(events);
-        }
-        col()
-            .key("scim-scroll")
-            .w_full()
-            .min_h(0.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(body)
     }
 }

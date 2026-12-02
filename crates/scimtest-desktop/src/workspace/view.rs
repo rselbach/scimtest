@@ -1187,11 +1187,6 @@ impl Workspace {
                     .map(|directory| format!("Groups in {}.", directory.environment.name))
                     .unwrap_or_else(|| "Create an environment before adding groups.".into()),
             ),
-            Tab::Scim => (
-                "SCIM provisioning",
-                &icons::ENVIRONMENTS,
-                "Provision directory changes, reconcile remote state, and inspect requests.".into(),
-            ),
             Tab::Oidc => (
                 "OIDC Inspector",
                 &icons::ID_CARD,
@@ -1269,30 +1264,18 @@ impl Workspace {
                         .key("open-faults"),
                 ),
             Tab::Saml => primary("Run sign-in", self.busy || no_environment, |s| s.run_saml()),
-            Tab::Scim => primary(
-                "Sync changes",
-                self.busy || self.scim_running() || no_environment,
-                |s| s.scim_action("sync", None),
-            ),
             Tab::Resilience => {
-                let active = self.resilience_active();
-                let mut actions = row().gap(8.0).center_y();
-                if active {
-                    actions = actions.child(
-                        Button::new("Disarm scenario")
-                            .variant(ButtonVariant::Outline)
-                            .control_size(ControlSize::Large)
-                            .disabled(self.busy)
-                            .on_press(|s: &mut Workspace| s.disarm_resilience())
-                            .build(k)
-                            .key("add-entry"),
-                    );
-                }
-                actions.child(if active {
-                    status_pill("Scenario armed", p.accent, ui)
+                if self.resilience_active() {
+                    Button::new("Disarm scenario")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Large)
+                        .disabled(self.busy)
+                        .on_press(|s: &mut Workspace| s.disarm_resilience())
+                        .build(k)
+                        .key("add-entry")
                 } else {
-                    status_pill("Healthy", p.success, ui)
-                })
+                    el()
+                }
             }
             Tab::Traffic => {
                 if self.traffic.snapshot.record {
@@ -1310,7 +1293,6 @@ impl Workspace {
             Tab::Lifecycle => self.lifecycle_inspector(ui, layer),
             Tab::Resilience => self.resilience_inspector(ui, layer),
             Tab::Traffic => self.traffic_inspector(ui, layer),
-            Tab::Scim => self.scim_inspector(ui, layer),
             Tab::Oidc => self.oidc_inspector(ui, layer),
             Tab::Saml => self.saml_inspector(ui, layer),
             Tab::Users | Tab::Groups | Tab::Environments => self.table(ui, layer),
@@ -1433,7 +1415,7 @@ impl Workspace {
                     entries,
                     expanded,
                 }),
-                WorkspacePanel::ResourceHistory | WorkspacePanel::SyncTrace,
+                WorkspacePanel::ResourceHistory,
             ) => {
                 let title = if noun.is_empty() {
                     name.clone()
@@ -1456,11 +1438,7 @@ impl Workspace {
                     )
                     .scroll_bar(k);
                 workspace_panel(
-                    if noun.is_empty() {
-                        "sync-trace-panel"
-                    } else {
-                        "resource-history-panel"
-                    },
+                    "resource-history-panel",
                     title,
                     "Newest first",
                     None,
@@ -1469,18 +1447,22 @@ impl Workspace {
                     ui,
                 )
             }
-            (_, WorkspacePanel::OidcPlayground) => workspace_panel(
-                "oidc-playground-panel",
-                "OIDC Playground",
-                "Exercise authorization code, token, and userinfo flows against this environment.",
-                None,
-                |s| s.close_panel(),
-                col()
-                    .w_full()
-                    .padding(20.0)
-                    .child(empty("Select a user on OIDC Inspector to run a flow.", ui)),
-                ui,
-            ),
+            (_, WorkspacePanel::SyncTrace) => {
+                let env_name = self
+                    .directory()
+                    .map(|directory| directory.environment.name.clone())
+                    .unwrap_or_default();
+                workspace_panel(
+                    "sync-trace-panel",
+                    "Last sync trace",
+                    env_name,
+                    None,
+                    |s| s.close_panel(),
+                    self.sync_trace_panel(ui),
+                    ui,
+                )
+            }
+            (_, WorkspacePanel::OidcPlayground) => self.oidc_playground_panel(ui, layer),
             _ => workspace_panel(
                 "workspace-panel",
                 "Panel",

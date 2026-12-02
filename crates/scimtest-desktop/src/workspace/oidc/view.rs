@@ -11,7 +11,6 @@ use crate::{
     theme::{BOLD, MEDIUM, SEMIBOLD, Ui},
 };
 
-#[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
 const FAULTS: [&str; 7] = [
     "Healthy sign-in",
     "Expired ID token",
@@ -776,7 +775,6 @@ impl Workspace {
     }
 
     /// In-shell OIDC Playground panel (`WorkspacePanel::OidcPlayground`).
-    #[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
     pub(crate) fn oidc_playground_panel(&self, ui: &Ui, layer: &mut Vec<El>) -> El {
         let p = ui.p;
         let k = &ui.k;
@@ -865,7 +863,6 @@ impl Workspace {
         )
     }
 
-    #[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
     fn playground_controls_card(&self, ui: &Ui, layer: &mut Vec<El>) -> El {
         let p = ui.p;
         let k = &ui.k;
@@ -1013,7 +1010,6 @@ impl Workspace {
             .child(controls)
     }
 
-    #[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
     fn append_playground_results(&self, mut content: El, result: &Value, ui: &Ui) -> El {
         let p = ui.p;
         let k = &ui.k;
@@ -1307,17 +1303,14 @@ impl Workspace {
     }
 }
 
-#[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
 fn login_identifier_edit(s: &mut Workspace) -> &mut TextEdit {
     &mut s.oidc.login_identifier
 }
 
-#[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
 fn refresh_scope_edit(s: &mut Workspace) -> &mut TextEdit {
     &mut s.oidc.refresh_scope
 }
 
-#[allow(dead_code)] // Hooked up at Gate 2 in view.rs:1472
 fn pretty_json(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }

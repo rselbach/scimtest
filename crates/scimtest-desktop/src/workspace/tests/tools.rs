@@ -83,7 +83,14 @@ fn create_users_rejects_a_count_that_is_not_a_number() {
 fn bulk_actions_deactivate_and_activate_every_user() {
     let mut fixture = tools();
     fixture.click("deactivate-all");
-    assert_eq!(finish(&mut fixture), "Changed 9 users");
+    assert!(matches!(
+        fixture.state().editor,
+        Some(Editor::ConfirmTool {
+            action: "deactivate-all"
+        })
+    ));
+    fixture.click("save");
+    assert_eq!(finish(&mut fixture), "Changed 9 users and 0 groups");
     assert!(
         fixture
             .state()
@@ -93,7 +100,14 @@ fn bulk_actions_deactivate_and_activate_every_user() {
     );
     fixture.click("bulk-tools");
     fixture.click("activate-all");
-    assert_eq!(finish(&mut fixture), "Changed 10 users");
+    assert!(matches!(
+        fixture.state().editor,
+        Some(Editor::ConfirmTool {
+            action: "activate-all"
+        })
+    ));
+    fixture.click("save");
+    assert_eq!(finish(&mut fixture), "Changed 10 users and 0 groups");
     assert!(
         fixture
             .state()

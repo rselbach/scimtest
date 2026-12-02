@@ -277,7 +277,7 @@ fn account_screen_moves_focus_and_restores_the_previous_control() {
 
 #[test]
 fn account_keyboard_round_trip_restores_the_toolbar_trigger() {
-    let mut fixture = Fixture::new();
+    let (mut fixture, _peer) = connected_fixture();
     tab_to(&mut fixture, "account-settings");
     space(&mut fixture);
     assert!(fixture.state().account_open);
@@ -291,6 +291,7 @@ fn account_keyboard_round_trip_restores_the_toolbar_trigger() {
     fixture.press(Key::Escape);
     assert!(!fixture.state().account_open, "Escape kept the screen open");
     assert_eq!(focused_key(&fixture).as_deref(), Some("account-settings"));
+    shutdown(&fixture);
 }
 
 #[test]

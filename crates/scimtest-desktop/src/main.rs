@@ -256,10 +256,26 @@ fn preview(executor: tokio::runtime::Runtime, state: PathBuf) -> Result<()> {
     let store = Store::open(&state).with_context(|| format!("Open {}", state.display()))?;
     if store.snapshot()?.is_empty() {
         let environment = store.create_environment(EnvironmentInput {
-            name: "Greendale Community College".into(),
-            slug: "greendale".into(),
-            ..Default::default()
+            name: "Greendale Portal".into(),
+            slug: "greendale-portal".into(),
+            settings: scimtest_core::configuration::SettingsPatch {
+                oidc_enabled: Some(true),
+                oidc_client_id: Some("greendale-portal".into()),
+                oidc_redirect_uris: Some(vec!["http://127.0.0.1:3000/callback".into()]),
+                allow_any_oidc_redirect: Some(true),
+                oidc_jwt_access_tokens: Some(true),
+                saml_enabled: Some(true),
+                saml_entity_id: Some("https://greendale.edu/sp".into()),
+                saml_acs_url: Some("http://127.0.0.1:3000/saml/acs".into()),
+                saml_slo_url: Some("http://127.0.0.1:3000/saml/slo".into()),
+                scim_enabled: Some(true),
+                scim_base_url: Some("http://127.0.0.1:3000/scim/v2".into()),
+                scim_bearer_token: Some("greendale-scim-token".into()),
+                include_groups_claim: Some(true),
+                ..Default::default()
+            },
         })?;
+        store.active_signing_key(&environment.id)?;
         store.seed_sample(&environment.id)?;
     }
     let identity = scimtest_core::oidc::Identity::new(store.clone());

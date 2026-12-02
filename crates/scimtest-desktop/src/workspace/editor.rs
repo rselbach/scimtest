@@ -131,7 +131,6 @@ impl Workspace {
         };
         let title = match editor {
             Editor::Lifecycle(_) => "Run a lifecycle scenario".into(),
-            Editor::Faults(_) => "Custom faults".into(),
             Editor::Environment { id: Some(_), .. } => "Set up environment".into(),
             Editor::Environment { .. } => "Add environment".into(),
             Editor::User { id: Some(_), .. } => "Edit User".into(),
@@ -148,6 +147,12 @@ impl Workspace {
             Editor::ConfirmTool {
                 action: "clear-local",
             } => "Clear local directory".into(),
+            Editor::ConfirmTool {
+                action: "activate-all",
+            } => "Activate all users".into(),
+            Editor::ConfirmTool {
+                action: "deactivate-all",
+            } => "Deactivate all users".into(),
             Editor::ConfirmTool { .. } => "Delete all users".to_owned(),
         };
         let subtitle = match editor {
@@ -170,7 +175,6 @@ impl Workspace {
         let mut body = col().key("editor-body").w_full().gap(16.0).padding(18.0);
         body = match editor {
             Editor::Lifecycle(form) => body.child(form.fields(self, ui, layer)),
-            Editor::Faults(form) => body.child(form.fields(self, ui, layer)),
             Editor::Environment {
                 id,
                 name,
@@ -242,10 +246,15 @@ impl Workspace {
             } => body.child(self.idp_body(base_url, *trust_proxy, ui)),
             Editor::ConfirmTool { action } => body.child(paragraph(
                 "tool-question",
-                if *action == "clear-local" {
-                    "Remove all local users, groups, sync state, and operation history? Remote resources stay in place."
-                } else {
-                    "Delete every user in this environment? Users tracked by SCIM remain available to restore until their remote deletion completes."
+                match *action {
+                    "clear-local" => {
+                        "Remove all local users, groups, sync state, and operation history? Remote resources stay in place."
+                    }
+                    "activate-all" => "Activate all non-deleted users?",
+                    "deactivate-all" => "Deactivate all non-deleted users?",
+                    _ => {
+                        "Delete every user in this environment? Users tracked by SCIM remain available to restore until their remote deletion completes."
+                    }
                 },
                 false,
                 ui,
@@ -306,10 +315,7 @@ impl Workspace {
                 entries, expanded, ..
             } => body.child(self.history_entries(entries, expanded, ui)),
         };
-        if self.failed
-            && !self.message.is_empty()
-            && !matches!(editor, Editor::Faults(_) | Editor::Lifecycle(_))
-        {
+        if self.failed && !self.message.is_empty() && !matches!(editor, Editor::Lifecycle(_)) {
             body = body.child(
                 el().role("alert")
                     .w_full()
@@ -360,11 +366,14 @@ impl Workspace {
         }
         let confirming = matches!(
             editor,
-            Editor::Delete { .. } | Editor::BulkDelete { .. } | Editor::ConfirmTool { .. }
+            Editor::Delete { .. }
+                | Editor::BulkDelete { .. }
+                | Editor::ConfirmTool {
+                    action: "delete-all" | "clear-local"
+                }
         );
         let save_label = match editor {
             Editor::Lifecycle(_) => "Run scenario",
-            Editor::Faults(_) => "Arm faults",
             Editor::User { .. } => "Save user",
             Editor::Group { .. } => "Save group",
             Editor::Environment { .. } => "Save environment",
@@ -439,7 +448,7 @@ impl Workspace {
             }
             _ => footer.child(el().grow(1.0)).child(cancel).child(save),
         };
-        if matches!(editor, Editor::Faults(_) | Editor::Lifecycle(_)) && self.failed {
+        if matches!(editor, Editor::Lifecycle(_)) && self.failed {
             footer = footer.child(status_text("editor-error", &self.message, true, ui));
         }
         Some(footer)
