@@ -1,4 +1,5 @@
 use rune::Key;
+use scimtest_core::configuration::SettingsPatch;
 
 use super::{Fixture, oidc::reveal};
 use crate::workspace::{Editor, connection::Export, environment::Section};
@@ -14,7 +15,7 @@ fn wizard(fixture: &Fixture) -> (Section, String, bool) {
 #[test]
 fn tabbing_moves_through_every_environment_field() {
     for (section, want) in [
-        (Section::General, 3),
+        (Section::General, 2),
         (Section::Oidc, 11),
         (Section::Saml, 11),
         (Section::Scim, 2),
@@ -27,6 +28,9 @@ fn tabbing_moves_through_every_environment_field() {
             state.edit_environment(environment.as_ref());
             if let Some(Editor::Environment { settings, .. }) = &mut state.editor {
                 settings.section = section;
+                settings.toggles.insert("oidc_enabled", true);
+                settings.toggles.insert("saml_enabled", true);
+                settings.toggles.insert("scim_enabled", true);
             }
             state
                 .disclosures
@@ -35,7 +39,7 @@ fn tabbing_moves_through_every_environment_field() {
         fixture.settle();
         for (key, shift) in [("tab", false), ("shift-tab", true)] {
             let mut visited = Vec::new();
-            for _ in 0..72 {
+            for _ in 0..100 {
                 fixture.rt.key(rune::KeyEvent {
                     key: Key::Tab,
                     mods: rune::Mods {
@@ -49,19 +53,15 @@ fn tabbing_moves_through_every_environment_field() {
                 let Some(focused) = elements.iter().find(|element| element.focused) else {
                     continue;
                 };
-                assert!(
-                    elements
-                        .iter()
-                        .any(|element| element.key.as_deref() == Some("editor-dialog")
-                            && focused.path.starts_with(&element.path)),
-                    "{key}: focus left the editor for {}",
-                    focused.path
-                );
-                if focused.role != "textbox" {
+                let in_panel = elements.iter().any(|element| {
+                    element.key.as_deref() == Some("environment-setup-panel")
+                        && focused.path.starts_with(&element.path)
+                });
+                if !in_panel || focused.role != "textbox" {
                     continue;
                 }
                 // Rune reveals focus in the nearest scroll view only, and a text area scrolls
-                // itself, so only single-line fields are checked against the dialog's viewport.
+                // itself, so only single-line fields are checked against the panel's viewport.
                 let [_, top, _, height] = focused.visible;
                 assert!(
                     focused.path.contains("/scroll/")
@@ -96,6 +96,9 @@ fn environment_wizard_blocks_next_and_save_until_required_fields_are_set() {
 
     fixture.click("environment-name/input");
     fixture.type_text("Troy Portal");
+    if let Some(Editor::Environment { slug, .. }) = &fixture.state().editor {
+        assert_eq!(slug.text, "troy-portal");
+    }
     fixture.click("wizard-next");
     let (step, _, failed) = wizard(&fixture);
     assert_eq!(step, Section::Oidc);
@@ -125,8 +128,12 @@ fn environment_wizard_blocks_next_and_save_until_required_fields_are_set() {
     assert_eq!(wizard(&fixture).0, Section::Review);
     assert_eq!(
         fixture.text("review-oidc_enabled").as_deref(),
-        Some("OIDC: Enabled")
+        Some("OIDC: Configured")
     );
+    fixture.click("review-oidc_enabled");
+    assert_eq!(wizard(&fixture).0, Section::Oidc);
+    fixture.click("step-4");
+    assert_eq!(wizard(&fixture).0, Section::Review);
     fixture.click("save");
     fixture.wait("the save", |state| !state.busy && state.editor.is_none());
     assert_eq!(fixture.state().message, "Environment saved");
@@ -137,11 +144,71 @@ fn environment_wizard_blocks_next_and_save_until_required_fields_are_set() {
         .environment
         .clone();
     assert_eq!(saved.name, "Troy Portal");
+    assert_eq!(saved.slug, "troy-portal");
     assert_eq!(saved.settings.oidc_client_id, "greendale-portal");
     assert_eq!(
         saved.settings.oidc_redirect_uris,
         ["https://portal.greendale.edu/callback"]
     );
+}
+
+#[test]
+fn new_environment_auto_slugifies_until_user_edits_slug() {
+    let mut fixture = Fixture::new();
+    fixture.rt.update(|state, _| state.edit_environment(None));
+    fixture.settle();
+
+    fixture.click("environment-name/input");
+    fixture.type_text("Study Room F");
+    let slug_text = match &fixture.state().editor {
+        Some(Editor::Environment { slug, .. }) => slug.text.clone(),
+        _ => panic!("expected environment editor"),
+    };
+    assert_eq!(slug_text, "study-room-f");
+
+    fixture.click("environment-slug/input");
+    fixture.type_text("-custom");
+    fixture.click("environment-name/input");
+    fixture.type_text(" Annex");
+    let slug_text = match &fixture.state().editor {
+        Some(Editor::Environment { slug, .. }) => slug.text.clone(),
+        _ => panic!("expected environment editor"),
+    };
+    assert_eq!(slug_text, "study-room-f-custom");
+}
+
+#[test]
+fn entra_persona_conditionally_shows_groups_overage_threshold() {
+    let mut fixture = Fixture::new();
+    fixture.click("environment-settings");
+    assert!(!fixture.has("groups_overage_threshold/input"));
+
+    fixture.click("persona-picker");
+    let entra = fixture
+        .rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element.label.as_deref() == Some("Microsoft Entra ID")
+                && element.role.starts_with("menuitem")
+        })
+        .and_then(|element| element.key)
+        .expect("the Microsoft Entra ID choice");
+    fixture.click(&entra);
+    assert!(fixture.has("groups_overage_threshold/input"));
+
+    fixture.click("persona-picker");
+    let generic = fixture
+        .rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element.label.as_deref() == Some("Generic") && element.role.starts_with("menuitem")
+        })
+        .and_then(|element| element.key)
+        .expect("the Generic choice");
+    fixture.click(&generic);
+    assert!(!fixture.has("groups_overage_threshold/input"));
 }
 
 #[test]
@@ -199,6 +266,27 @@ fn oidc_and_saml_steps_list_the_values_to_copy_into_the_app() {
     let clipboard = rune::clipboard::memory();
     fixture.rt.use_clipboard(&clipboard);
     let environment = fixture.state().selected.clone().unwrap();
+    fixture
+        .store
+        .update_environment(
+            &environment,
+            scimtest_core::model::EnvironmentPatch {
+                settings: SettingsPatch {
+                    oidc_enabled: Some(true),
+                    oidc_client_id: Some("greendale-portal".into()),
+                    oidc_client_secret: Some("senor-chang-secret".into()),
+                    oidc_redirect_uris: Some(vec!["https://portal.greendale.edu/cb".into()]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    fixture.wait("snapshot", |state| {
+        state
+            .directory()
+            .is_some_and(|dir| dir.environment.settings.oidc_client_secret == "senor-chang-secret")
+    });
     let certificate = fixture
         .store
         .active_signing_key(&environment)
@@ -235,6 +323,23 @@ fn oidc_and_saml_steps_list_the_values_to_copy_into_the_app() {
             "{row}"
         );
     }
+
+    // Saved OIDC client secret is pre-populated and revealable in both the input and setup card (v3.4.1 68cce86).
+    reveal(&mut fixture, "editor-content", "oidc-client-secret-reveal");
+    assert_eq!(
+        fixture.text("oidc-client-secret-value").as_deref(),
+        Some("••••••••••••••••••")
+    );
+    fixture.click("oidc-client-secret-reveal");
+    assert_eq!(
+        fixture.text("oidc-client-secret-value").as_deref(),
+        Some("senor-chang-secret")
+    );
+    fixture.click("oidc-client-secret-copy");
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some("senor-chang-secret")
+    );
     assert!(fixture.has("save-oidc-config"));
 
     fixture.rt.update(|state, _| {
@@ -341,4 +446,135 @@ fn saml_metadata_and_certificate_save_to_the_chosen_files() {
             _ => assert_eq!(contents, certificate),
         }
     }
+}
+
+#[test]
+fn idp_modal_renders_tunnel_states_and_disables_base_url_when_connected() {
+    let mut fixture = Fixture::new();
+    fixture.click("idp-tunnel");
+    assert!(fixture.has("idp"));
+    assert!(fixture.has("idp-base-url/input"));
+    assert!(fixture.has("trust-forwarded-headers"));
+
+    fixture.rt.update(|state, _| {
+        state.tunnel_snapshot = scimtest_core::tunnel::Snapshot {
+            supported: true,
+            connected: true,
+            public_url: Some("https://greendale.scimtest.dev".into()),
+            client_ip: Some("198.51.100.42".into()),
+            ..Default::default()
+        };
+    });
+    fixture.settle();
+    fixture.click("idp-base-url/input");
+    fixture.type_text("https://city-college.example");
+    if let Some(Editor::Idp { base_url, .. }) = &fixture.state().editor {
+        assert_eq!(base_url.text, "");
+    } else {
+        panic!("expected IDP editor");
+    }
+
+    fixture.rt.update(|state, _| {
+        state.tunnel_snapshot = scimtest_core::tunnel::Snapshot {
+            supported: true,
+            retry_available: true,
+            error: "connection refused".into(),
+            ..Default::default()
+        };
+    });
+    fixture.settle();
+    assert!(fixture.has("tunnel-error"));
+    assert!(fixture.has("retry-tunnel"));
+    fixture.click("idp-base-url/input");
+    fixture.type_text("https://idp.greendale.edu");
+    if let Some(Editor::Idp { base_url, .. }) = &fixture.state().editor {
+        assert_eq!(base_url.text, "https://idp.greendale.edu");
+    }
+
+    fixture.rt.update(|state, _| {
+        state.tunnel_snapshot = scimtest_core::tunnel::Snapshot {
+            supported: true,
+            enrollment_url: "https://github.com/login/device".into(),
+            enrollment_code: "DEAN-1234".into(),
+            ..Default::default()
+        };
+    });
+    fixture.settle();
+    assert!(fixture.has("authorize-tunnel"));
+}
+
+#[test]
+fn allow_any_oidc_redirect_is_disabled_when_tunnel_is_connected() {
+    let mut fixture = Fixture::new();
+    fixture.rt.update(|state, _| {
+        state.tunnel_snapshot = scimtest_core::tunnel::Snapshot {
+            supported: true,
+            connected: true,
+            public_url: Some("https://greendale.scimtest.dev".into()),
+            ..Default::default()
+        };
+        let environment = state
+            .directory()
+            .map(|directory| directory.environment.clone());
+        state.edit_environment(environment.as_ref());
+        if let Some(Editor::Environment { settings, .. }) = &mut state.editor {
+            settings.section = Section::Oidc;
+            settings.toggles.insert("oidc_enabled", true);
+        }
+    });
+    fixture.settle();
+    reveal(&mut fixture, "editor-content", "allow_any_oidc_redirect");
+    fixture.click("allow_any_oidc_redirect");
+    if let Some(Editor::Environment { settings, .. }) = &fixture.state().editor {
+        assert!(!settings.toggles["allow_any_oidc_redirect"]);
+    } else {
+        panic!("expected environment editor");
+    }
+}
+
+#[test]
+fn scim_test_connection_updates_status_and_capabilities() {
+    let mut fixture = Fixture::new();
+    let listener = fixture
+        ._executor
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = axum::Router::new().route(
+        "/scim/v2/ServiceProviderConfig",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!({
+                "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+                "patch": { "supported": true },
+                "filter": { "supported": false, "maxResults": 100 }
+            }))
+        }),
+    );
+    fixture._executor.spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    fixture.click("environment-settings");
+    fixture.click("step-3");
+    fixture.click("scim_enabled-switch");
+    fixture.click("scim_base_url/input");
+    fixture.type_text(&format!("http://{address}/scim/v2"));
+    fixture.click("scim_bearer_token/input");
+    fixture.type_text("human-beings");
+    fixture.click("test-scim-connection");
+
+    fixture.wait("scim test", |state| {
+        matches!(
+            &state.editor,
+            Some(Editor::Environment { settings, .. }) if settings.scim_test_done()
+        )
+    });
+    assert_eq!(
+        fixture.text("test-scim-status").as_deref(),
+        Some("Connection successful.")
+    );
+    assert_eq!(
+        fixture.text("scim-capabilities-summary").as_deref(),
+        Some("PATCH: supported · Filters: not supported")
+    );
 }

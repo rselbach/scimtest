@@ -1,12 +1,12 @@
-use rune::{El, TextEdit, Tx, col, row};
-use rune_kit::{Button, ButtonVariant, Checkbox, TextInput};
+use rune::{El, TextEdit, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, TextInput};
 
 use super::{
     Editor, Workspace, edit,
     environment::Section,
-    view::{caption, font_text},
+    view::{caption, code_block, disclosure_section, font_text, inline_error},
 };
-use crate::theme::{SEMIBOLD, Ui};
+use crate::theme::{MEDIUM, SEMIBOLD, Ui};
 
 fn tools_count(s: &mut Workspace) -> &mut TextEdit {
     match &mut s.editor {
@@ -97,6 +97,13 @@ impl Workspace {
     pub(super) fn tools_body(&self, count: &TextEdit, domain: &TextEdit, ui: &Ui) -> El {
         let k = &ui.k;
         let disabled = self.busy || self.selected.is_none();
+        let directory = self.directory();
+        let has_local_users = directory.is_some_and(|dir| dir.users.iter().any(|u| !u.deleted));
+        let scim_enabled = directory.is_some_and(|dir| dir.environment.settings.scim_enabled);
+        let env_name = directory
+            .map(|dir| dir.environment.name.as_str())
+            .unwrap_or("this environment");
+
         let button = |key: &'static str,
                       label: &'static str,
                       variant: ButtonVariant,
@@ -108,123 +115,153 @@ impl Workspace {
                 .build(k)
                 .key(key)
         };
+
+        let seed_card = tool_card(
+            "tool-seed",
+            "Greendale sample",
+            "Load a small realistic directory: 10 named users (one inactive) and 3 overlapping groups. Loading twice adds nothing.",
+            row().w_full().justify_end().child(button(
+                "seed",
+                "Load Greendale sample",
+                if has_local_users {
+                    ButtonVariant::Outline
+                } else {
+                    ButtonVariant::Contrast
+                },
+                |s, _| s.seed_sample(),
+            )),
+            ui,
+        );
+
+        let create_description = if scim_enabled {
+            "Generate active test users ready for the next SCIM sync."
+        } else {
+            "Generate active test users in this environment."
+        };
+        let create_card = tool_card(
+            "tool-create",
+            "Create users",
+            create_description,
+            col()
+                .w_full()
+                .gap(12.0)
+                .child(labeled_input(
+                    "tool-count",
+                    "Number",
+                    "10",
+                    count,
+                    tools_count,
+                    ui,
+                ))
+                .child(labeled_input(
+                    "tool-domain",
+                    "Email domain",
+                    "greendale.edu",
+                    domain,
+                    tools_domain,
+                    ui,
+                ))
+                .child(row().w_full().justify_end().child(button(
+                    "create-users",
+                    "Create users",
+                    ButtonVariant::Contrast,
+                    |s, _| s.create_users(),
+                ))),
+            ui,
+        );
+
+        let bulk_description = if scim_enabled {
+            "Delete all queues SCIM deletions; Clear local directory wipes local users, groups, and history without contacting SCIM."
+                .to_owned()
+        } else {
+            format!("Apply the same state change across every user in {env_name}.")
+        };
+        let bulk_card = tool_card(
+            "tool-bulk",
+            "Bulk user actions",
+            &bulk_description,
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .child(button(
+                    "activate-all",
+                    "Activate all",
+                    ButtonVariant::Outline,
+                    |s, _| s.set_all_active(true),
+                ))
+                .child(button(
+                    "deactivate-all",
+                    "Deactivate all",
+                    ButtonVariant::Outline,
+                    |s, _| s.set_all_active(false),
+                ))
+                .child(button(
+                    "delete-all",
+                    "Delete all users",
+                    ButtonVariant::Danger,
+                    |s, _| {
+                        s.open_editor(Editor::ConfirmTool {
+                            action: "delete-all",
+                        })
+                    },
+                ))
+                .child(button(
+                    "clear-local",
+                    "Clear local directory",
+                    ButtonVariant::Danger,
+                    |s, _| {
+                        s.open_editor(Editor::ConfirmTool {
+                            action: "clear-local",
+                        })
+                    },
+                )),
+            ui,
+        );
+
+        let backup_card = tool_card(
+            "tool-backup",
+            "Backup and restore",
+            "Backups contain client secrets, SCIM bearer tokens, signing keys, users, and operation history. Store them securely.",
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .child(button(
+                    "backup",
+                    "Download backup",
+                    ButtonVariant::Outline,
+                    |s, tx| s.export_backup(tx),
+                ))
+                .child(button(
+                    "restore",
+                    "Restore backup…",
+                    ButtonVariant::Danger,
+                    |s, tx| s.import_backup(tx),
+                )),
+            ui,
+        );
+
         col()
             .key("tools")
             .w_full()
-            .gap(16.0)
-            .child(tool_card(
-                "tool-seed",
-                "Greendale sample",
-                "Load a small realistic directory: 10 named users (one inactive) and 3 overlapping groups. Loading twice adds nothing.",
-                row().w_full().justify_end().child(button(
-                    "seed",
-                    "Load Greendale sample",
-                    ButtonVariant::Contrast,
-                    |s, _| s.seed_sample(),
-                )),
-                ui,
-            ))
-            .child(tool_card(
-                "tool-create",
-                "Create users",
-                "Generate active test users. They will be ready for the next SCIM sync.",
-                col()
-                    .w_full()
-                    .gap(12.0)
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(12.0)
-                            .items_start()
-                            .child(labeled_input(
-                                "tool-count",
-                                "Number",
-                                "Number of users",
-                                count,
-                                tools_count,
-                                ui,
-                            ))
-                            .child(labeled_input(
-                                "tool-domain",
-                                "Email domain",
-                                "Email domain",
-                                domain,
-                                tools_domain,
-                                ui,
-                            )),
-                    )
-                    .child(row().w_full().justify_end().child(button(
-                        "create-users",
-                        "Create users",
-                        ButtonVariant::Contrast,
-                        |s, _| s.create_users(),
-                    ))),
-                ui,
-            ))
-            .child(tool_card(
-                "tool-bulk",
-                "Bulk user actions",
-                "Apply the same state change to every non-deleted user.",
+            .gap(14.0)
+            .child(
                 row()
                     .w_full()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .child(button(
-                        "activate-all",
-                        "Activate all",
-                        ButtonVariant::Outline,
-                        |s, _| s.set_all_active(true),
-                    ))
-                    .child(button(
-                        "deactivate-all",
-                        "Deactivate all",
-                        ButtonVariant::Outline,
-                        |s, _| s.set_all_active(false),
-                    ))
-                    .child(button(
-                        "delete-all",
-                        "Delete all users",
-                        ButtonVariant::Danger,
-                        |s, _| {
-                            s.open_editor(Editor::ConfirmTool {
-                                action: "delete-all",
-                            })
-                        },
-                    ))
-                    .child(button(
-                        "clear-local",
-                        "Clear local directory",
-                        ButtonVariant::Danger,
-                        |s, _| {
-                            s.open_editor(Editor::ConfirmTool {
-                                action: "clear-local",
-                            })
-                        },
-                    )),
-                ui,
-            ))
-            .child(tool_card(
-                "tool-backup",
-                "Backup and restore",
-                "Backups contain client secrets, SCIM bearer tokens, signing keys, users, and operation history. Store them securely.",
+                    .gap(14.0)
+                    .items_stretch()
+                    .child(seed_card)
+                    .child(create_card),
+            )
+            .child(
                 row()
                     .w_full()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .child(button(
-                        "backup",
-                        "Download backup",
-                        ButtonVariant::Outline,
-                        |s, tx| s.export_backup(tx),
-                    ))
-                    .child(button(
-                        "restore",
-                        "Restore backup…",
-                        ButtonVariant::Danger,
-                        |s, tx| s.import_backup(tx),
-                    )),
-                ui,
-            ))
+                    .gap(14.0)
+                    .items_stretch()
+                    .child(bulk_card)
+                    .child(backup_card),
+            )
     }
 
     fn seed_sample(&mut self) {
@@ -275,46 +312,205 @@ impl Workspace {
 
     pub(super) fn idp_body(&self, base_url: &TextEdit, trust_proxy: bool, ui: &Ui) -> El {
         let p = ui.p;
+        let k = &ui.k;
         let snapshot = &self.tunnel_snapshot;
-        let mut status = col().key("tunnel-status").w_full().gap(4.0);
-        if snapshot.connected {
-            status = status.child(
-                row()
-                    .gap(4.0)
-                    .child(font_text("Tunnel connected:", 12.0, 400.0, p.success, ui))
-                    .child(font_text(
-                        snapshot.public_url.clone().unwrap_or_default(),
-                        12.0,
-                        400.0,
-                        p.muted,
+        let mut status = col().key("tunnel-status").w_full().gap(6.0);
+
+        match snapshot.state() {
+            "connected" => {
+                status = status.child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .flex_wrap()
+                        .child(font_text("Tunnel connected:", 12.5, MEDIUM, p.success, ui))
+                        .child(
+                            text(snapshot.public_url.clone().unwrap_or_default())
+                                .font(ui.mono(12.5, 400.0))
+                                .color(p.text)
+                                .selectable(true),
+                        ),
+                );
+                if let Some(ip) = &snapshot.client_ip
+                    && !ip.is_empty()
+                {
+                    status = status.child(
+                        caption(
+                            format!("Sign-in chooser is limited to your public IP {ip}."),
+                            ui,
+                        )
+                        .w_full()
+                        .wrap(),
+                    );
+                } else {
+                    status = status.child(
+                        caption(
+                            "Sign-in chooser is limited to the network where scimtest is running.",
+                            ui,
+                        )
+                        .w_full()
+                        .wrap(),
+                    );
+                }
+                status = status.child(
+                    caption(
+                        "Only OIDC and SAML endpoints are exposed through the tunnel.",
                         ui,
-                    )),
-            );
-            if let Some(ip) = &snapshot.client_ip {
-                status = status.child(font_text(
-                    format!("Sign-in chooser is limited to your public IP {ip}."),
-                    12.0,
-                    400.0,
-                    p.muted,
-                    ui,
-                ));
+                    )
+                    .w_full()
+                    .wrap(),
+                );
             }
-            status = status.child(font_text(
-                "Only OIDC and SAML endpoints are exposed through the tunnel.",
-                12.0,
-                400.0,
-                p.muted,
-                ui,
-            ));
-        } else {
-            status = status.child(font_text("Tunnel not connected.", 12.0, 400.0, p.muted, ui));
+            "unavailable" => {
+                status = status
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(font_text(
+                                "Automatic tunnel:",
+                                12.5,
+                                MEDIUM,
+                                p.success,
+                                ui,
+                            ))
+                            .child(font_text(
+                                "unavailable in this build",
+                                12.5,
+                                400.0,
+                                p.muted,
+                                ui,
+                            )),
+                    )
+                    .child(
+                        caption(
+                            "Public tunnels require a release build with an application profile. Source builds serve OIDC and SAML on this machine only.",
+                            ui,
+                        )
+                        .w_full()
+                        .wrap(),
+                    );
+            }
+            "failed" => {
+                let summary = snapshot.account_error(self.tunnel_service.required());
+                status = status
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(font_text("Automatic tunnel:", 12.5, MEDIUM, p.danger, ui))
+                            .child(font_text("connection failed", 12.5, 400.0, p.muted, ui)),
+                    )
+                    .child(inline_error("tunnel-error", summary.clone(), &[], ui));
+                if !snapshot.error.is_empty() && snapshot.error != summary {
+                    status = status.child(disclosure_section(
+                        "tunnel-error-detail",
+                        "Error detail",
+                        self.disclosures.contains("tunnel-error-detail"),
+                        Some(code_block(
+                            "tunnel-error-detail-code",
+                            snapshot.error.clone(),
+                            ui,
+                        )),
+                        ui,
+                    ));
+                }
+                if snapshot.retry_available {
+                    status = status.child(
+                        row().child(
+                            Button::new("Retry")
+                                .variant(ButtonVariant::Outline)
+                                .control_size(ControlSize::Small)
+                                .disabled(self.busy)
+                                .on_press(|s: &mut Workspace| {
+                                    if let Err(error) = s.tunnel_service.retry() {
+                                        s.fail(error.to_string());
+                                    }
+                                })
+                                .build(k)
+                                .key("retry-tunnel"),
+                        ),
+                    );
+                }
+            }
+            "authorizing" => {
+                status = status.child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(font_text("Automatic tunnel:", 12.5, MEDIUM, p.warn, ui))
+                        .child(font_text(
+                            "GitHub authorization required",
+                            12.5,
+                            400.0,
+                            p.muted,
+                            ui,
+                        )),
+                );
+                if !snapshot.enrollment_url.is_empty() {
+                    status = status.child(
+                        row().child(
+                            Button::new("Authorize installation with GitHub")
+                                .variant(ButtonVariant::Contrast)
+                                .control_size(ControlSize::Small)
+                                .disabled(self.busy)
+                                .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+                                    match s.tunnel_service.authorization_url() {
+                                        Ok(url) => {
+                                            if let Err(error) = tx.open_url(&url) {
+                                                s.fail(error.to_string());
+                                            }
+                                        }
+                                        Err(error) => s.fail(error.to_string()),
+                                    }
+                                })
+                                .build(k)
+                                .key("authorize-tunnel"),
+                        ),
+                    );
+                }
+                if !snapshot.enrollment_code.is_empty() {
+                    status = status.child(
+                        caption(
+                            format!(
+                                "Verify that the authorization page shows code {} before continuing to GitHub.",
+                                snapshot.enrollment_code
+                            ),
+                            ui,
+                        )
+                        .w_full()
+                        .wrap(),
+                    );
+                }
+                status = status.child(
+                    caption("This is required once for each scimtest installation.", ui)
+                        .w_full()
+                        .wrap(),
+                );
+            }
+            _ => {
+                status = status.child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(font_text("Automatic tunnel:", 12.5, MEDIUM, p.muted, ui))
+                        .child(font_text(
+                            "waiting for connection",
+                            12.5,
+                            400.0,
+                            p.muted,
+                            ui,
+                        )),
+                );
+            }
         }
+
         col()
             .key("idp")
             .w_full()
             .gap(16.0)
             .child(
-                font_text("Global IDP and tunnel settings", 13.0, SEMIBOLD, p.text, ui)
+                font_text("Global IDP and tunnel settings", 13.0, SEMIBOLD, p.strong, ui)
                     .role("heading"),
             )
             .child(status)
@@ -323,15 +519,16 @@ impl Workspace {
                     .key("idp-base-url")
                     .w_full()
                     .gap(8.0)
-                    .child(font_text("IDP base URL", 12.0, 400.0, p.text, ui).a11y_hidden())
+                    .child(font_text("IDP base URL", 12.0, SEMIBOLD, p.text, ui).a11y_hidden())
                     .child(
                         TextInput::new(base_url)
                             .width(None)
                             .label("IDP base URL")
-                            .placeholder("https://idp.example.com")
+                            .placeholder(self.api_url.clone())
+                            .disabled(self.busy || snapshot.connected)
                             .on_edit(idp_base_url)
                             .on_change(|s: &mut Workspace, _: &mut Tx| s.editor_dirty = true)
-                            .build(&ui.k)
+                            .build(k)
                             .key("input"),
                     )
                     .child(
@@ -347,13 +544,14 @@ impl Workspace {
                 col()
                     .w_full()
                     .gap(8.0)
-                    .child(font_text("Reverse proxy", 12.0, 400.0, p.text, ui))
+                    .child(font_text("Reverse proxy", 12.0, SEMIBOLD, p.text, ui))
                     .child(
                         row()
                             .w_full()
                             .padding(12.0)
                             .radius(6.0)
                             .border(1.0, p.line)
+                            .fill(p.soft)
                             .child(
                                 Checkbox::new(trust_proxy)
                                     .label("Trust X-Forwarded-Proto from a local reverse proxy")
@@ -366,7 +564,7 @@ impl Workspace {
                                             s.editor_dirty = true;
                                         }
                                     })
-                                    .build(&ui.k)
+                                    .build(k)
                                     .key("trust-forwarded-headers"),
                             ),
                     ),
@@ -377,7 +575,7 @@ impl Workspace {
 fn tool_card(
     key: &'static str,
     title: &'static str,
-    description: &'static str,
+    description: &str,
     controls: El,
     ui: &Ui,
 ) -> El {
@@ -385,13 +583,17 @@ fn tool_card(
         .key(key)
         .role("group")
         .label(title)
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .gap(12.0)
         .padding(16.0)
-        .radius(6.0)
+        .radius(11.0)
+        .continuous_corners()
         .border(1.0, ui.p.line)
-        .child(font_text(title, 13.0, SEMIBOLD, ui.p.text, ui))
-        .child(caption(description, ui).w_full().wrap())
+        .fill(ui.p.soft)
+        .child(font_text(title, 14.0, SEMIBOLD, ui.p.strong, ui))
+        .child(caption(description.to_owned(), ui).w_full().wrap())
+        .child(el().grow(1.0))
         .child(controls)
 }
 
@@ -405,10 +607,9 @@ fn labeled_input(
 ) -> El {
     col()
         .key(key)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(8.0)
-        .child(font_text(label, 12.0, 400.0, ui.p.text, ui).a11y_hidden())
+        .w_full()
+        .gap(6.0)
+        .child(font_text(label, 12.0, SEMIBOLD, ui.p.text, ui).a11y_hidden())
         .child(
             TextInput::new(edit)
                 .width(None)

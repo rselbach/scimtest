@@ -14,15 +14,20 @@ fn documents() -> PathBuf {
 
 impl Workspace {
     pub(super) fn export_backup(&mut self, tx: &mut Tx) {
+        if self.busy {
+            return;
+        }
         let Some(directory) = self.directory() else {
             return;
         };
         let environment = directory.environment.id.clone();
         let options = FileDialogOptions {
+            title: "Save environment backup".into(),
             directory: Some(documents()),
             file_name: Some(format!("{}-backup.json", directory.environment.slug)),
             ..Default::default()
-        };
+        }
+        .filter("JSON", &["json"]);
         tx.save_file(
             options,
             move |s: &mut Workspace, result: FileDialogResult, _: &mut Tx| match result {
@@ -37,11 +42,15 @@ impl Workspace {
     }
 
     pub(super) fn import_backup(&mut self, tx: &mut Tx) {
+        if self.busy {
+            return;
+        }
         let options = FileDialogOptions {
             title: "Choose an environment backup".into(),
             directory: Some(documents()),
             ..Default::default()
-        };
+        }
+        .filter("JSON", &["json"]);
         tx.open_file(
             options,
             |s: &mut Workspace, result: FileDialogResult, _: &mut Tx| match result {
