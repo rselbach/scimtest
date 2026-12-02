@@ -1,17 +1,17 @@
 use std::collections::BTreeSet;
 
-use rune::{El, TextEdit, col, row};
-use rune_kit::Checkbox;
+use rune::{El, TextEdit, Tx, col, el, row};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, TextInput};
 use scimtest_core::{Error, oidc::Faults};
 
 use super::{
     Editor, Workspace,
-    editor::field,
-    view::{Choice, dropdown, font_text},
+    editor::two_columns,
+    view::{Choice, caption, dropdown, font_text, inline_error},
 };
 use crate::theme::{SEMIBOLD, Ui};
 
-const TAMPER: &[(&str, &str, &str)] = &[
+pub(super) const TAMPER: &[(&str, &str, &str)] = &[
     ("wrong_issuer", "Wrong issuer", "both"),
     ("wrong_audience", "Wrong audience", "both"),
     ("unknown_kid", "Unknown signing key ID", "oidc"),
@@ -59,10 +59,56 @@ pub(crate) struct Form {
     saml: bool,
 }
 
-fn fault_field(s: &mut Workspace, index: usize) -> &mut TextEdit {
-    match &mut s.editor {
-        Some(Editor::Faults(form)) => &mut form.fields[index],
-        _ => &mut s.scratch,
+impl Default for Form {
+    fn default() -> Self {
+        Self {
+            fields: std::array::from_fn(|_| TextEdit::new("")),
+            break_signature: false,
+            status: "",
+            tamper: BTreeSet::new(),
+            oidc: false,
+            saml: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Modal,
+    Inline,
+}
+
+impl Target {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Modal => "fault",
+            Self::Inline => "inline-fault",
+        }
+    }
+}
+
+fn fault_field(s: &mut Workspace, target: Target, index: usize) -> &mut TextEdit {
+    match target {
+        Target::Modal => match &mut s.editor {
+            Some(Editor::Faults(form)) => &mut form.fields[index],
+            _ => &mut s.scratch,
+        },
+        Target::Inline => &mut s.resilience.custom_faults.fields[index],
+    }
+}
+
+fn update_form(s: &mut Workspace, target: Target, update: impl FnOnce(&mut Form)) {
+    match target {
+        Target::Modal => {
+            if let Some(Editor::Faults(form)) = &mut s.editor {
+                update(form);
+                s.editor_dirty = true;
+            }
+        }
+        Target::Inline => {
+            update(&mut s.resilience.custom_faults);
+            s.resilience.fault_error = None;
+        }
     }
 }
 
@@ -91,123 +137,261 @@ impl Form {
     }
 
     pub fn fields(&self, workspace: &Workspace, ui: &Ui, layer: &mut Vec<El>) -> El {
+        self.render_fields(
+            workspace,
+            Target::Modal,
+            self.oidc,
+            self.saml,
+            None,
+            ui,
+            layer,
+        )
+    }
+
+    pub(super) fn inline_fields(
+        &self,
+        workspace: &Workspace,
+        oidc: bool,
+        saml: bool,
+        error: Option<&str>,
+        ui: &Ui,
+        layer: &mut Vec<El>,
+    ) -> El {
+        self.render_fields(workspace, Target::Inline, oidc, saml, error, ui, layer)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_fields(
+        &self,
+        workspace: &Workspace,
+        target: Target,
+        oidc: bool,
+        saml: bool,
+        error: Option<&str>,
+        ui: &Ui,
+        layer: &mut Vec<El>,
+    ) -> El {
         let p = ui.p;
         let busy = workspace.busy;
-        let input = |index: usize, label: &'static str| {
-            field(
-                format!("fault-field-{index}"),
-                label,
-                "",
-                "",
-                &self.fields[index],
-                move |s: &mut Workspace| fault_field(s, index),
-                ui,
-            )
-        };
-        let mut body = col().key("faults-form").w_full().gap(16.0).child(
-            font_text(
-                "Arms the next matching flow. Logout faults wait for a back-channel logout. Leave durations empty to keep the normal lifetime; 0s explicitly expires immediately.",
-                13.0,
-                400.0,
-                p.muted,
-                ui,
-            )
+        let prefix = target.prefix();
+        let input =
+            |index: usize, label: &'static str, placeholder: &'static str, hint: &'static str| {
+                let mut column = col()
+                    .key(format!("{prefix}-field-{index}"))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .child(font_text(label, 12.0, SEMIBOLD, p.strong, ui).a11y_hidden())
+                    .child(
+                        TextInput::new(&self.fields[index])
+                            .label(label)
+                            .placeholder(placeholder)
+                            .width(None)
+                            .on_edit(move |s: &mut Workspace| fault_field(s, target, index))
+                            .on_change(move |s: &mut Workspace, _: &mut Tx| match target {
+                                Target::Modal => s.editor_dirty = true,
+                                Target::Inline => s.resilience.fault_error = None,
+                            })
+                            .build(&ui.k)
+                            .key("input"),
+                    );
+                if !hint.is_empty() {
+                    column = column.child(caption(hint, ui).w_full().wrap());
+                }
+                column
+            };
+
+        let mut body = col()
+            .key(match target {
+                Target::Modal => "faults-form",
+                Target::Inline => "inline-faults-form",
+            })
             .w_full()
-            .wrap(),
-        );
-        let mut lifetimes = row().w_full().gap(16.0).items_start();
-        if self.oidc {
-            lifetimes = lifetimes.child(input(0, "ID token lifetime (e.g. -1m)"));
-        }
-        if self.saml {
-            lifetimes = lifetimes.child(input(1, "Assertion lifetime (e.g. -1m)"));
-        }
-        body = body
-            .child(lifetimes)
-            .child(input(2, "Clock skew (e.g. 5m or -1h)"))
+            .gap(14.0)
             .child(
-                Checkbox::new(self.break_signature)
-                    .label("Break signatures")
-                    .disabled(busy)
-                    .on_toggle(|s: &mut Workspace| {
-                        if let Some(Editor::Faults(form)) = &mut s.editor {
-                            form.break_signature = !form.break_signature;
-                            s.editor_dirty = true;
-                        }
-                    })
-                    .build(&ui.k)
-                    .key("fault-break-signature"),
-            )
-            .child(input(3, "OIDC claims to remove (comma separated)"));
-        if self.oidc {
-            body = body.child(input(
-                4,
-                "Token endpoint error (e.g. temporarily_unavailable)",
+                font_text(
+                    "Arm one-shot clock skew, claim, signature, or error faults for the next sign-in, wherever it starts — including SP-initiated flows. They apply to one flow and disarm automatically. Explicit fault_* URL parameters still override them. Logout token faults wait for the next back-channel logout instead, and apply to one logout token.",
+                    12.5,
+                    400.0,
+                    p.muted,
+                    ui,
+                )
+                .w_full()
+                .wrap(),
+            );
+
+        if let Some(message) = error {
+            body = body.child(inline_error(
+                "custom-faults-error",
+                "Cannot arm custom fault",
+                &[message.to_owned()],
+                ui,
             ));
         }
-        if self.saml {
+
+        let clock_skew = input(2, "Clock skew", "10m", "Offsets iat/exp and SAML instants");
+        if oidc {
+            body = body
+                .child(two_columns(
+                    input(
+                        0,
+                        "ID token TTL",
+                        "-1m",
+                        "Negative issues an already-expired token",
+                    ),
+                    clock_skew,
+                ))
+                .child(two_columns(
+                    input(3, "Drop claims", "email,groups", ""),
+                    input(4, "Token endpoint error", "invalid_grant", ""),
+                ));
+        } else {
+            body = body.child(clock_skew);
+        }
+
+        if saml {
             let status = status_label(self.status);
             let choices = ["", "Responder", "AuthnFailed"]
                 .into_iter()
                 .map(|choice| {
                     Choice::new(status_label(choice), move |s: &mut Workspace| {
-                        if let Some(Editor::Faults(form)) = &mut s.editor {
-                            form.status = choice;
-                            s.editor_dirty = true;
-                        }
+                        update_form(s, target, |form| form.status = choice);
                     })
                     .checked(choice == self.status)
                 })
                 .collect();
-            body = body.child(
-                row()
-                    .gap(12.0)
-                    .center_y()
-                    .child(font_text("SAML status", 13.0, 400.0, p.text, ui).a11y_hidden())
-                    .child(
-                        dropdown(
-                            workspace,
-                            "fault-saml-status",
-                            status,
-                            Some(160.0),
-                            busy,
-                            choices,
-                            ui,
-                            layer,
-                        )
-                        .label(format!("SAML status: {status}")),
-                    ),
-            );
+            let saml_status_field = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(font_text("SAML status", 12.0, SEMIBOLD, p.strong, ui).a11y_hidden())
+                .child(
+                    dropdown(
+                        workspace,
+                        &format!("{prefix}-saml-status"),
+                        status,
+                        None,
+                        busy,
+                        choices,
+                        ui,
+                        layer,
+                    )
+                    .label(format!("SAML status: {status}")),
+                );
+            body = body.child(two_columns(
+                saml_status_field,
+                input(
+                    1,
+                    "Assertion TTL",
+                    "-10m",
+                    "Negative issues an already-expired assertion",
+                ),
+            ));
         }
-        body = body.child(font_text(
-            "Tamper with validation",
-            13.0,
-            SEMIBOLD,
-            p.text,
-            ui,
-        ));
+
+        body = body.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(font_text("Signature", 12.0, SEMIBOLD, p.strong, ui).a11y_hidden())
+                .child(row().w_full().child(pill_checkbox(
+                    format!("{prefix}-break-signature"),
+                    "Corrupt the token signature or every SAML signature",
+                    self.break_signature,
+                    busy,
+                    move |s: &mut Workspace| {
+                        update_form(s, target, |form| {
+                            form.break_signature = !form.break_signature;
+                        });
+                    },
+                    ui,
+                ))),
+        );
+
+        let mut tamper_group = row().w_full().flex_wrap().gap(8.0);
         for &(id, label, protocol) in TAMPER {
-            if protocol == "oidc" && !self.oidc || protocol == "saml" && !self.saml {
+            if (protocol == "oidc" && !oidc) || (protocol == "saml" && !saml) {
                 continue;
             }
-            body = body.child(
-                Checkbox::new(self.tamper.contains(id))
-                    .label(label)
-                    .disabled(busy)
-                    .on_toggle(move |s: &mut Workspace| {
-                        if let Some(Editor::Faults(form)) = &mut s.editor {
-                            if !form.tamper.remove(id) {
-                                form.tamper.insert(id.into());
-                            }
-                            s.editor_dirty = true;
+            let key = match target {
+                Target::Modal => id.to_owned(),
+                Target::Inline => format!("inline-tamper-{id}"),
+            };
+            tamper_group = tamper_group.child(pill_checkbox(
+                key,
+                label,
+                self.tamper.contains(id),
+                busy,
+                move |s: &mut Workspace| {
+                    update_form(s, target, |form| {
+                        if !form.tamper.remove(id) {
+                            form.tamper.insert(id.into());
                         }
-                    })
-                    .build(&ui.k)
-                    .key(id),
-            );
+                    });
+                },
+                ui,
+            ));
         }
+        body = body.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(font_text("Tamper", 12.0, SEMIBOLD, p.strong, ui))
+                .child(tamper_group),
+        );
+
+        if matches!(target, Target::Inline) {
+            body = body
+                .child(
+                    row().w_full().child(
+                        Button::new("Arm for next flow")
+                            .variant(ButtonVariant::Contrast)
+                            .control_size(ControlSize::Large)
+                            .disabled(busy)
+                            .on_press(|s: &mut Workspace| s.arm_inline_faults())
+                            .build(&ui.k)
+                            .key("arm-custom-faults"),
+                    ),
+                )
+                .child(
+                    font_text(
+                        "The same effects are available as one-shot fault_* URL parameters on a Test sign-in URL, e.g. fault_break_signature=1 or fault_tamper=wrong_issuer,alg_none. Invalid values are reported in Recent activity instead of being silently ignored.",
+                        12.0,
+                        400.0,
+                        p.muted,
+                        ui,
+                    )
+                    .w_full()
+                    .wrap(),
+                );
+        }
+
         body
     }
+}
+
+pub(super) fn pill_checkbox(
+    key: impl Into<String>,
+    label: &str,
+    checked: bool,
+    disabled: bool,
+    on_toggle: impl Fn(&mut Workspace) + 'static,
+    ui: &Ui,
+) -> El {
+    let p = ui.p;
+    el().px(10.0)
+        .py(7.0)
+        .radius(7.0)
+        .border(1.0, p.line)
+        .fill(p.soft)
+        .child(
+            Checkbox::new(checked)
+                .label(label)
+                .disabled(disabled)
+                .on_toggle(on_toggle)
+                .build(&ui.k)
+                .key(key.into()),
+        )
 }
 
 impl Workspace {
@@ -246,5 +430,24 @@ impl Workspace {
         };
         self.open_editor(Editor::Faults(Box::new(form)));
         self.failed = false;
+    }
+
+    pub(super) fn arm_inline_faults(&mut self) {
+        let faults = match self.resilience.custom_faults.values() {
+            Ok(faults) => faults,
+            Err(error) => {
+                let message = error.to_string();
+                self.resilience.fault_error = Some(message.clone());
+                self.disclosures.insert("custom-fault-disclosure");
+                self.fail(message);
+                return;
+            }
+        };
+        self.resilience.fault_error = None;
+        self.disclosures.insert("custom-fault-disclosure");
+        self.identity_command(move |identity, id| {
+            identity.arm_faults(&id, faults)?;
+            Ok("Custom faults armed for the next matching flow".into())
+        });
     }
 }
