@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn replacement_revokes_only_the_selected_account_installation_and_closes_its_socket() {
     let mut app = Running::new(false, 1).await;
-    let first = app.pending(24, "192.0.2.10");
+    let first = app.pending(24, "127.0.0.1");
     assert_eq!(app.approve(&first).await.status(), StatusCode::OK);
     let (socket, reply) = app.dial(24, "", &first.enrollment_device_code, 24).await;
     assert_eq!(decode(reply).kind, "tunnel_registered");
@@ -20,7 +20,7 @@ async fn replacement_revokes_only_the_selected_account_installation_and_closes_i
             },
         )
         .unwrap();
-    let second = app.pending(25, "192.0.2.11");
+    let second = app.pending(25, "127.0.0.1");
     let chooser = app.approve(&second).await;
     assert_eq!(chooser.status(), StatusCode::OK);
     let cookie = response_cookie(&chooser, "scimtest_enrollment_replacement");
@@ -135,9 +135,9 @@ async fn replacement_revokes_only_the_selected_account_installation_and_closes_i
 #[tokio::test]
 async fn replacement_can_cancel_an_approved_setup_that_never_connected() {
     let mut app = Running::new(false, 1).await;
-    let first = app.pending(24, "192.0.2.10");
+    let first = app.pending(24, "127.0.0.1");
     assert_eq!(app.approve(&first).await.status(), StatusCode::OK);
-    let second = app.pending(25, "192.0.2.11");
+    let second = app.pending(25, "127.0.0.1");
     let chooser = app.approve(&second).await;
     let cookie = response_cookie(&chooser, "scimtest_enrollment_replacement");
     let html = chooser.text().await.unwrap();
@@ -255,7 +255,7 @@ async fn network_login_and_pending_limits_expire_and_repeated_bindings_replace_a
 #[tokio::test]
 async fn grants_are_atomic_under_concurrent_redemption_and_do_not_survive_server_restart() {
     let mut app = Running::new(false, 5).await;
-    let approved = app.pending(24, "192.0.2.10");
+    let approved = app.pending(24, "127.0.0.1");
     assert_eq!(app.approve(&approved).await.status(), StatusCode::OK);
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..8 {
@@ -269,7 +269,7 @@ async fn grants_are_atomic_under_concurrent_redemption_and_do_not_survive_server
         succeeded += usize::from(result.unwrap());
     }
     assert_eq!(succeeded, 1);
-    let waiting = app.pending(25, "192.0.2.11");
+    let waiting = app.pending(25, "127.0.0.1");
     assert_eq!(app.approve(&waiting).await.status(), StatusCode::OK);
     let config = app.server.0.config.clone();
     app.stop().await;
@@ -408,7 +408,7 @@ async fn enrollment_requires_valid_signatures_and_grants_survive_failed_store_wr
     closed(reply, "invalid instance signature");
     drop(socket);
     assert!(lock(&app.server.0.enrollment).pending.is_empty());
-    let required = app.pending(24, "192.0.2.10");
+    let required = app.pending(24, "127.0.0.1");
     assert_eq!(app.approve(&required).await.status(), StatusCode::OK);
     let (socket, reply) = app.dial(24, "", &required.enrollment_device_code, 25).await;
     closed(reply, "invalid instance signature");
@@ -516,11 +516,28 @@ async fn confirmation_requires_code_cookie_origin_and_bounded_form_and_handoff_i
         .await
         .unwrap();
     assert_eq!(app.oauth(start, "paintball").await.status(), StatusCode::OK);
-    let other = app.pending(25, "192.0.2.11");
+    let desktop_page = app
+        .request(
+            Method::GET,
+            &format!(
+                "/enroll?code={}&presentation=desktop",
+                app.pending(26, "127.0.0.1").enrollment_verification_code
+            ),
+        )
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(desktop_page.contains(r#"class="verification-code""#));
+    assert!(desktop_page.contains("If the codes do not match"));
+    let other = app.pending(25, "127.0.0.1");
     let handoff = Url::parse(&other.enrollment_browser_handoff_url).unwrap();
     let handoff_path = format!("{}?{}", handoff.path(), handoff.query().unwrap());
     let first = app
         .request(Method::GET, &handoff_path)
+        .header("sec-fetch-site", "none")
         .send()
         .await
         .unwrap();
@@ -535,4 +552,164 @@ async fn confirmation_requires_code_cookie_origin_and_bounded_form_and_handoff_i
         StatusCode::GONE
     );
     app.stop().await;
+}
+
+#[tokio::test]
+async fn enrollment_browser_handoff_falls_back_to_confirmation_on_cross_site_or_ip_mismatch() {
+    let mut app = Running::new(true, 5).await;
+    for (seed, client_ip, fetch_site) in [
+        (24, "127.0.0.1", "cross-site"),
+        (25, "127.0.0.1", "same-site"),
+        (26, "198.51.100.44", "none"),
+    ] {
+        let required = app.pending(seed, client_ip);
+        let handoff = Url::parse(&required.enrollment_browser_handoff_url).unwrap();
+        let handoff_path = format!("{}?{}", handoff.path(), handoff.query().unwrap());
+        let response = app
+            .request(Method::GET, &handoff_path)
+            .header("sec-fetch-site", fetch_site)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers()["location"],
+            format!("/enroll?code={}", required.enrollment_verification_code)
+        );
+        assert!(response.headers().get("set-cookie").is_none());
+        assert_eq!(
+            app.request(Method::GET, &handoff_path)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::GONE
+        );
+    }
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn enrollment_browser_handoff_retries_transient_oauth_failure_and_user_limit_throttles() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut server = Server::new(Config {
+        domain: "public.greendale.test".into(),
+        dashboard_domain: "admin.greendale.test".into(),
+        data_path: directory.path().join("server.json"),
+        github_client_id: "greendale-client".into(),
+        github_client_secret: "greendale-secret".into(),
+        max_installations_per_user: 25,
+        ..Config::default()
+    })
+    .unwrap();
+    let profile = server
+        .store()
+        .create_profile(ApplicationSettings {
+            name: "Greendale Community College".into(),
+            public_key: support::public_key(42),
+            routes: parse_routes("GET /oidc/{slug}/jwks").unwrap(),
+            requests_per_minute: 60,
+            request_burst: 10,
+            concurrent_requests: 4,
+        })
+        .unwrap()
+        .id;
+    let key = STANDARD.encode(SigningKey::from_bytes(&[24; 32]).verifying_key().as_bytes());
+    let (_, instance) = parse_instance_key(&key).unwrap();
+    let required = server
+        .0
+        .begin_enrollment(
+            Binding {
+                profile: profile.clone(),
+                instance,
+                key,
+                legacy: String::new(),
+            },
+            "192.0.2.21",
+        )
+        .unwrap();
+    let handoff = Url::parse(&required.enrollment_browser_handoff_url).unwrap();
+    let uri = format!("{}?{}", handoff.path(), handoff.query().unwrap());
+    let peer: SocketAddr = "192.0.2.21:1234".parse().unwrap();
+
+    Arc::get_mut(&mut server.0)
+        .unwrap()
+        .config
+        .github_client_id
+        .clear();
+    let request = Request::builder()
+        .uri(&uri)
+        .header("host", "admin.greendale.test")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        server.0.enrollment_handoff(&request, peer).status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    Arc::get_mut(&mut server.0).unwrap().config.github_client_id = "greendale-client".into();
+    let retry = Request::builder()
+        .uri(&uri)
+        .header("host", "admin.greendale.test")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        server.0.enrollment_handoff(&retry, peer).status(),
+        StatusCode::FOUND
+    );
+
+    let actor = GitHubUser {
+        id: 77,
+        login: "troy-barnes".into(),
+    };
+    for seed in 30..(30 + crate::enrollment::ENROLLMENTS_PER_USER_LIMIT as u8) {
+        let key = STANDARD.encode(
+            SigningKey::from_bytes(&[seed; 32])
+                .verifying_key()
+                .as_bytes(),
+        );
+        let (_, instance) = parse_instance_key(&key).unwrap();
+        let pending = server
+            .0
+            .begin_enrollment(
+                Binding {
+                    profile: profile.clone(),
+                    instance,
+                    key,
+                    legacy: String::new(),
+                },
+                &format!("198.51.100.{seed}"),
+            )
+            .unwrap();
+        let response = server
+            .0
+            .approve_or_replace(hash(&pending.enrollment_device_code), actor.clone());
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let extra_key = STANDARD.encode(SigningKey::from_bytes(&[99; 32]).verifying_key().as_bytes());
+    let (_, extra_instance) = parse_instance_key(&extra_key).unwrap();
+    let throttled = server
+        .0
+        .begin_enrollment(
+            Binding {
+                profile,
+                instance: extra_instance,
+                key: extra_key,
+                legacy: String::new(),
+            },
+            "203.0.113.99",
+        )
+        .unwrap();
+    let response = server
+        .0
+        .approve_or_replace(hash(&throttled.enrollment_device_code), actor);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains(crate::enrollment::USER_ENROLLMENT_THROTTLED)
+    );
 }

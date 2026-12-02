@@ -231,6 +231,11 @@ impl State {
             .filter(|pending| pending.approved_at.is_none())
             .cloned()
             .ok_or_else(|| anyhow::anyhow!(EXPIRED))?;
+        if state.user_approval_count(intent.user.id)
+            >= crate::enrollment::ENROLLMENTS_PER_USER_LIMIT
+        {
+            bail!(crate::enrollment::USER_ENROLLMENT_THROTTLED);
+        }
         self.prune_idle(&pending.binding.profile)?;
         let count = self
             .store

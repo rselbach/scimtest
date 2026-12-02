@@ -356,5 +356,8 @@ async fn tunnel_bounds_early_request_count_and_total_bytes_without_forwarding() 
         assert_eq!(local.reached.load(Ordering::SeqCst), 0);
         server.shared.release_registration.notify_one();
         service.shutdown().await.unwrap();
+        assert!(!service.snapshot().unwrap().retry_available);
+        service.retry().unwrap();
+        assert!(!service.snapshot().unwrap().starting);
     }
 }

@@ -66,6 +66,7 @@ impl State {
             .insert("cache-control", HeaderValue::from_static("no-store"));
         response.headers_mut().insert("content-security-policy", HeaderValue::from_static(match name {
             "dashboard.html" => "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'",
+            "tunnels_partial.html" => "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'",
             "enrollment.html" => "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com; frame-ancestors 'none'",
             "replacement.html" => "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
             _ => "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",

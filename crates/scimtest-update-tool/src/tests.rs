@@ -58,6 +58,26 @@ fn signed_feed_opens_and_wrong_keys_or_metadata_leave_no_output() {
     invalid[build] = "0".into();
     assert!(invoke(&invalid, 7).is_err());
     assert!(!output.exists());
+
+    let mut untrusted_artifact = arguments.clone();
+    let spec = untrusted_artifact
+        .iter()
+        .position(|arg| arg.contains("releases/download"))
+        .unwrap();
+    untrusted_artifact[spec] = format!(
+        "macos,arm64,app-zip,26.0,{},https://citycollege.example/scimtest.zip",
+        archive.display()
+    );
+    assert!(invoke(&untrusted_artifact, 7).is_err());
+    assert!(!output.exists());
+
+    let mut bad_notes = arguments;
+    bad_notes.extend([
+        "--notes-url".into(),
+        "https://github.com/rselbach/scimtest/../other/repo".into(),
+    ]);
+    assert!(invoke(&bad_notes, 7).is_err());
+    assert!(!output.exists());
 }
 
 #[test]

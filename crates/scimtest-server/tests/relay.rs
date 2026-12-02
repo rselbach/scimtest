@@ -11,7 +11,7 @@ use scimtest_server::{
     store::{EnrollmentActor, Store},
 };
 use serde_json::json;
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use support::public_key;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite};
@@ -580,4 +580,58 @@ async fn forwarded_identity_uses_the_closest_untrusted_hop_only_behind_a_trusted
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         app.stop().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forwarded_response_clamps_interim_status_and_strips_bad_headers() {
+    let app = Running::new(|_, _| {}).await;
+    let (mut socket, _) = app.register(false).await;
+    let request = app
+        .client
+        .get(format!("{}/greendale-study-group/body", app.base))
+        .header("host", "public.greendale.test");
+    let response = tokio::spawn(async move { request.send().await.unwrap() });
+    let forwarded = read(&mut socket).await;
+    let mut header = BTreeMap::new();
+    header.insert("transfer-encoding".into(), vec!["chunked".into()]);
+    header.insert("upgrade".into(), vec!["websocket".into()]);
+    header.insert("Content-Length".into(), vec!["999".into()]);
+    header.insert(
+        "Set-Cookie".into(),
+        vec![
+            "sid=troy; Path=/; Domain=public.greendale.test; HttpOnly".into(),
+            "plain=1; Path=/greendale".into(),
+        ],
+    );
+    send(
+        &mut socket,
+        Message {
+            kind: "response".into(),
+            stream_id: forwarded.stream_id,
+            status_code: 101,
+            header,
+            body: b"hi".to_vec(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let response = response.await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(response.headers().get("upgrade").is_none());
+    assert!(response.headers().get("content-length").is_none());
+    let cookies: Vec<_> = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        cookies,
+        vec![
+            "sid=troy; Path=/; HttpOnly".to_owned(),
+            "plain=1; Path=/greendale".to_owned(),
+        ]
+    );
+    assert_eq!(response.text().await.unwrap(), "hi");
+    app.stop().await;
 }

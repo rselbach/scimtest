@@ -381,6 +381,17 @@ impl Store {
         public_key: &str,
         actor: EnrollmentActor,
     ) -> Result<()> {
+        self.enroll_instance_with_retained(profile_id, id, public_key, actor, &BTreeSet::new())
+    }
+
+    pub fn enroll_instance_with_retained(
+        &self,
+        profile_id: &str,
+        id: &str,
+        public_key: &str,
+        actor: EnrollmentActor,
+        retained: &BTreeSet<String>,
+    ) -> Result<()> {
         let login = actor.github_login.trim();
         if actor.github_user_id <= 0 || login.is_empty() {
             bail!("github enrollment identity is required");
@@ -401,8 +412,8 @@ impl Store {
                 }
             }
             let now = Utc::now();
-            prune_other_idle(profile, id, now);
-            if !exists && profile.instances.len() >= MAX_INSTANCES {
+            prune_other_idle(profile, id, retained, now);
+            if !exists && count_active_instances(&profile.instances) >= MAX_INSTANCES {
                 bail!("application has too many remembered instances");
             }
             let instance = profile.instances.entry(id.into()).or_default();
@@ -522,15 +533,32 @@ impl Store {
         tunnel_id: &str,
         require_existing: bool,
     ) -> Result<()> {
+        self.remember_tunnel_with_retained(
+            profile_id,
+            id,
+            tunnel_id,
+            require_existing,
+            &BTreeSet::new(),
+        )
+    }
+
+    pub fn remember_tunnel_with_retained(
+        &self,
+        profile_id: &str,
+        id: &str,
+        tunnel_id: &str,
+        require_existing: bool,
+        retained: &BTreeSet<String>,
+    ) -> Result<()> {
         self.transaction(|data| {
             let profile = profile_mut(data, profile_id)?;
             let now = Utc::now();
-            prune_other_idle(profile, id, now);
+            prune_other_idle(profile, id, retained, now);
             let exists = profile.instances.contains_key(id);
             if require_existing && !exists {
                 bail!("application instance authorization no longer exists");
             }
-            if !exists && profile.instances.len() >= MAX_INSTANCES {
+            if !exists && count_active_instances(&profile.instances) >= MAX_INSTANCES {
                 bail!("application has too many remembered instances");
             }
             let instance = profile.instances.entry(id.into()).or_default();
@@ -570,9 +598,22 @@ fn profile_mut<'a>(data: &'a mut StoreData, id: &str) -> Result<&'a mut Applicat
         .context("application profile not found")
 }
 
-fn prune_other_idle(profile: &mut ApplicationProfile, retained: &str, now: DateTime<Utc>) {
+fn count_active_instances(instances: &BTreeMap<String, Instance>) -> usize {
+    instances
+        .values()
+        .filter(|instance| !instance.revoked)
+        .count()
+}
+
+fn prune_other_idle(
+    profile: &mut ApplicationProfile,
+    retained_id: &str,
+    retained: &BTreeSet<String>,
+    now: DateTime<Utc>,
+) {
     profile.instances.retain(|id, instance| {
-        id == retained
+        id == retained_id
+            || retained.contains(id)
             || instance.revoked
             || now - instance.last_used_at <= Duration::days(INSTANCE_MAX_IDLE_DAYS)
     });

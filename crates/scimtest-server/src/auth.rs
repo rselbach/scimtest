@@ -346,6 +346,9 @@ impl State {
         if origin.is_empty() {
             return header(request.headers(), "sec-fetch-site") == "same-origin";
         }
+        if !network::is_loopback_host(host) {
+            return false;
+        }
         let Some((url, path)) = parsed else {
             return false;
         };

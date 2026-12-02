@@ -152,11 +152,14 @@ pub(crate) fn register(
     if session
         .state
         .store
-        .remember_tunnel(
+        .remember_tunnel_with_retained(
             &session.tunnel.profile_id,
             &session.tunnel.instance_id,
             &session.tunnel.id,
             true,
+            &session
+                .state
+                .active_instance_ids(&session.tunnel.profile_id),
         )
         .is_err()
     {
