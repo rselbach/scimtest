@@ -25,6 +25,7 @@ permissions:
   contents: read
 
 env:
+  CARGO_INCREMENTAL: "0"
   SCIMTEST_APPLICATION_PROFILE_ID: "00000000000000000000000000000000"
   SCIMTEST_TUNNEL_SERVER: http://127.0.0.1:9
 
@@ -34,6 +35,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-macos-arm64
       - name: Build desktop executable
         run: ./packaging/rust/build-desktop.sh build/scimtest-desktop 0.0.0 macos
       - name: Assemble and check application and DMG
@@ -53,7 +57,27 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install desktop build dependencies
+        run: ./packaging/rust/install-linux-deps.sh --build-only
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-linux-amd64
+      - name: Build desktop executable
+        run: ./packaging/rust/build-desktop.sh build/scimtest-desktop 0.0.0 linux
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scimtest-desktop-linux-amd64
+          path: build/scimtest-desktop
+          if-no-files-found: error
+          retention-days: 7
+
   linux:
+    needs: [build-linux]
     runs-on: ubuntu-24.04
     container: ${{ matrix.container }}
     strategy:
@@ -66,22 +90,30 @@ jobs:
             container: fedora:44
           - kind: pkg.tar.zst
             container: archlinux:base-devel
+    env:
+      PACKAGE_KIND: ${{ matrix.kind }}
     steps:
       - uses: actions/checkout@v7
-      - name: Install desktop and package dependencies
-        run: ./packaging/rust/install-linux-deps.sh
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build desktop executable
-        env:
-          PACKAGE_KIND: ${{ matrix.kind }}
-        run: ./packaging/rust/build-desktop.sh build/scimtest-desktop 0.0.0 "${PACKAGE_KIND}"
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            LICENSE
+            packaging/**
+      - uses: actions/download-artifact@v7
+        with:
+          name: scimtest-desktop-linux-amd64
+          path: build
+      - name: Make desktop executable runnable
+        run: chmod +x build/scimtest-desktop
+      - name: Install packaging and smoke-test dependencies
+        run: ./packaging/rust/install-linux-deps.sh --packaging-only
       - name: Build and install Debian package
         if: matrix.kind == 'deb'
         run: |
           mkdir -p release
           ./packaging/linux/build-deb.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_amd64.deb 0.0.0 amd64
           dpkg-deb --info release/scimtest-desktop_0.0.0_linux_amd64.deb
-          apt-get install -y ./release/scimtest-desktop_0.0.0_linux_amd64.deb
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ./release/scimtest-desktop_0.0.0_linux_amd64.deb
       - name: Build and install RPM
         if: matrix.kind == 'rpm'
         run: |
@@ -98,6 +130,8 @@ jobs:
           runuser -u package-builder -- ./packaging/linux/build-arch-package.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst 0.0.0 amd64
           pacman -Qip release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst
           pacman -U --noconfirm release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst
+      - name: Verify package kind metadata
+        run: test "$(cat /usr/share/scimtest-desktop/package-kind)" = "${PACKAGE_KIND}"
       - name: Verify installed desktop window and runtime
         run: dbus-run-session -- xvfb-run -a python3 packaging/rust/smoke-test.py /usr/bin/scimtest-desktop --expect-account
       - uses: actions/upload-artifact@v7

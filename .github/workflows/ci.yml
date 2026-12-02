@@ -9,15 +9,21 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   rust-core:
     name: Rust services and release tooling
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-core-tests
       - run: cargo fmt --all -- --check
       - run: cargo clippy -p scimtest-core -p scimtest-server -p scimtest-protocol -p scimtest-update-tool --all-targets --locked -- -D warnings
       - run: cargo test -p scimtest-core -p scimtest-server -p scimtest-protocol -p scimtest-update-tool --locked
@@ -33,6 +39,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: server-linux-amd64
       - name: Install musl compiler
         run: |
           sudo apt-get update
@@ -69,6 +78,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-macos-ci
       - run: cargo clippy -p scimtest-desktop --all-targets --locked -- -D warnings
       - run: cargo test -p scimtest-desktop --locked
       - run: cargo build -p scimtest-desktop --locked

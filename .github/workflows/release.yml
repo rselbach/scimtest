@@ -15,17 +15,21 @@ permissions:
   contents: read
 
 env:
+  CARGO_INCREMENTAL: "0"
   RELEASE_VERSION: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || '0.0.0' }}
 
 jobs:
   test:
     name: Rust tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-core-tests
       - name: Validate desktop version
         shell: bash
         run: |
@@ -41,8 +45,6 @@ jobs:
           cargo test -p scimtest-core -p scimtest-server -p scimtest-protocol -p scimtest-update-tool --locked
   release-notes:
     name: Generate release notes
-    needs:
-      - test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -80,6 +82,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-macos-arm64
       - name: Build desktop executable
         run: ./packaging/rust/build-desktop.sh build/scimtest-desktop "${RELEASE_VERSION#v}" macos
       - uses: actions/upload-artifact@v7
@@ -89,9 +94,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-desktop-linux:
+    name: Linux desktop amd64
+    runs-on: ubuntu-24.04
+    env:
+      SCIMTEST_APPLICATION_PROFILE_ID: ${{ vars.SCIMTEST_APPLICATION_PROFILE_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install desktop build dependencies
+        run: ./packaging/rust/install-linux-deps.sh --build-only
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-linux-amd64
+      - name: Build desktop executable
+        run: ./packaging/rust/build-desktop.sh build/scimtest-desktop "${RELEASE_VERSION#v}" linux
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scimtest-desktop-linux-amd64
+          path: build/scimtest-desktop
+          if-no-files-found: error
+          retention-days: 7
+
   package-desktop-linux:
     name: Linux desktop (${{ matrix.kind }})
-    needs: [test]
+    needs: [build-desktop-linux]
     runs-on: ubuntu-24.04
     container: ${{ matrix.container }}
     strategy:
@@ -108,22 +135,29 @@ jobs:
             container: archlinux:base-devel
             artifact: scimtest-desktop-linux-arch-release
     env:
-      SCIMTEST_APPLICATION_PROFILE_ID: ${{ vars.SCIMTEST_APPLICATION_PROFILE_ID }}
       PACKAGE_KIND: ${{ matrix.kind }}
     steps:
       - uses: actions/checkout@v7
-      - name: Install desktop and packaging dependencies
-        run: ./packaging/rust/install-linux-deps.sh
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build desktop executable
-        run: ./packaging/rust/build-desktop.sh build/scimtest-desktop "${RELEASE_VERSION#v}" "${PACKAGE_KIND}"
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            LICENSE
+            packaging/**
+      - uses: actions/download-artifact@v7
+        with:
+          name: scimtest-desktop-linux-amd64
+          path: build
+      - name: Make desktop executable runnable
+        run: chmod +x build/scimtest-desktop
+      - name: Install packaging and smoke-test dependencies
+        run: ./packaging/rust/install-linux-deps.sh --packaging-only
       - name: Package and install Debian app
         if: matrix.kind == 'deb'
         run: |
           mkdir -p release
           package="release/scimtest-desktop_${RELEASE_VERSION#v}_linux_amd64.deb"
           ./packaging/linux/build-deb.sh build/scimtest-desktop "${package}" "${RELEASE_VERSION#v}" amd64
-          apt-get install -y "./${package}"
+          DEBIAN_FRONTEND=noninteractive apt-get install -y "./${package}"
       - name: Package and install Fedora app
         if: matrix.kind == 'rpm'
         run: |
@@ -140,6 +174,8 @@ jobs:
           package="release/scimtest-desktop_${RELEASE_VERSION#v}_linux_x86_64.pkg.tar.zst"
           runuser -u package-builder -- ./packaging/linux/build-arch-package.sh build/scimtest-desktop "${package}" "${RELEASE_VERSION#v}" amd64
           pacman -U --noconfirm "${package}"
+      - name: Verify package kind metadata
+        run: test "$(cat /usr/share/scimtest-desktop/package-kind)" = "${PACKAGE_KIND}"
       - name: Write package checksums
         run: |
           (cd release && sha256sum ./*) > checksums.txt
@@ -155,7 +191,6 @@ jobs:
 
   build-server:
     name: Server (${{ matrix.platform }}/${{ matrix.arch }})
-    needs: [test]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -186,6 +221,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: server-${{ matrix.platform }}-${{ matrix.arch }}
       - name: Install musl compiler
         if: runner.os == 'Linux'
         run: |
@@ -203,6 +241,24 @@ jobs:
         with:
           name: scimtest-server-${{ matrix.platform }}-${{ matrix.arch }}-release
           path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  build-update-tool:
+    name: Build update tool
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: update-tool
+      - name: Build update tool
+        run: cargo build --release --locked -p scimtest-update-tool
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scimtest-update-tool
+          path: target/release/scimtest-update-tool
           if-no-files-found: error
           retention-days: 7
 
@@ -241,6 +297,11 @@ jobs:
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            LICENSE
+            packaging/**
       - uses: actions/download-artifact@v7
         with:
           name: scimtest-desktop-arm64
@@ -327,9 +388,7 @@ jobs:
             "${MACOS_SIGNING_IDENTITY}" \
             --timestamp
           codesign --verify --deep --strict --verbose=2 package/scimtest.app
-      - name: Smoke-test signed Rust application
-        run: python3 packaging/rust/smoke-test.py package/scimtest.app/Contents/MacOS/scimtest --expect-account
-      - name: Notarize application
+      - name: Notarize and smoke-test application
         shell: bash
         run: |
           ditto -c -k --keepParent \
@@ -337,7 +396,22 @@ jobs:
             notarization/scimtest-app-submission.zip
           ./packaging/macos/notarize.sh \
             notarization/scimtest-app-submission.zip \
-            notarization/scimtest-app.json
+            notarization/scimtest-app.json &
+          notarize_pid=$!
+
+          smoke_status=0
+          python3 packaging/rust/smoke-test.py \
+            package/scimtest.app/Contents/MacOS/scimtest \
+            --expect-account || smoke_status=$?
+
+          notarize_status=0
+          wait "${notarize_pid}" || notarize_status=$?
+
+          if (( smoke_status != 0 || notarize_status != 0 )); then
+            echo "::error::smoke-test exit=${smoke_status}, notarize exit=${notarize_status}"
+            exit 1
+          fi
+
           xcrun stapler staple package/scimtest.app
           xcrun stapler validate package/scimtest.app
           spctl --assess --type execute --verbose=4 package/scimtest.app
@@ -400,8 +474,11 @@ jobs:
     name: Manual preview downloads
     if: github.event_name == 'workflow_dispatch'
     needs:
+      - test
       - package-desktop
       - package-desktop-linux
+      - package-server
+      - build-update-tool
     runs-on: ubuntu-latest
     steps:
       - name: Describe preview artifacts
@@ -424,7 +501,7 @@ jobs:
   release-server:
     name: Publish server release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [release-notes, package-server]
+    needs: [test, release-notes, package-server]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -445,6 +522,7 @@ jobs:
     name: Publish desktop release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs:
+      - test
       - package-desktop
       - package-desktop-linux
       - release-server
@@ -453,6 +531,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            packaging/macos/**
       - uses: actions/download-artifact@v7
         with:
           name: scimtest-desktop-release
@@ -487,13 +569,17 @@ jobs:
     name: Sign update feed
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs:
+      - test
       - release-notes
+      - build-update-tool
       - package-desktop
       - package-desktop-linux
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v7
+        with:
+          name: scimtest-update-tool
+          path: bin
       - uses: actions/download-artifact@v7
         with:
           name: scimtest-release-notes
@@ -529,9 +615,9 @@ jobs:
           deb="scimtest-desktop_${version}_linux_amd64.deb"
           rpm="scimtest-desktop_${version}_linux_x86_64.rpm"
           arch="scimtest-desktop_${version}_linux_x86_64.pkg.tar.zst"
-          tool=target/release/scimtest-update-tool
+          tool=./bin/scimtest-update-tool
 
-          cargo build --release --locked -p scimtest-update-tool
+          chmod +x "${tool}"
           mkdir -p site
           "${tool}" sign-feed \
             --version "${version}" \
