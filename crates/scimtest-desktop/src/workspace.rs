@@ -38,6 +38,16 @@ pub enum Tab {
     Lifecycle,
 }
 
+/// Full-pane in-shell workspace panels (rendered inside `.workspace-panel`, not as modals).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WorkspacePanel {
+    EnvironmentSetup,
+    BulkTools,
+    ResourceHistory,
+    SyncTrace,
+    OidcPlayground,
+}
+
 pub enum Editor {
     Lifecycle(Box<lifecycle::Form>),
     Faults(Box<faults::Form>),
@@ -155,12 +165,15 @@ pub struct Workspace {
     directories: Vec<Directory>,
     selected: Option<String>,
     tab: Tab,
+    panel: Option<WorkspacePanel>,
     editor: Option<Editor>,
     editor_dirty: bool,
     discarding: bool,
     busy: bool,
     message: String,
     failed: bool,
+    flash_dismissed_text: Option<String>,
+    pub(crate) update_popover_open: bool,
     api_url: String,
     search: TextEdit,
     status_filter: &'static str,
@@ -170,7 +183,7 @@ pub struct Workspace {
     sort_descending: bool,
     disclosures: BTreeSet<&'static str>,
     /// The dropdown menu that is open, by key.
-    open_menu: Option<String>,
+    pub(crate) open_menu: Option<String>,
     /// Edits land here when a field's editor closed before its handler ran.
     scratch: TextEdit,
     app_icon: Option<rune::Image>,
@@ -232,12 +245,15 @@ impl Workspace {
             directories,
             selected,
             tab: Tab::Users,
+            panel: None,
             editor: None,
             editor_dirty: false,
             discarding: false,
             busy: false,
             message: String::new(),
             failed: false,
+            flash_dismissed_text: None,
+            update_popover_open: false,
             api_url,
             search: TextEdit::new(""),
             status_filter: "All",
@@ -257,6 +273,11 @@ impl Workspace {
         view.watch();
         if view.selected.is_none() {
             view.edit_environment(None);
+        } else if view.directory().is_some_and(|directory| {
+            directory.environment.settings.supports_oidc()
+                || directory.environment.settings.supports_saml()
+        }) {
+            view.refresh_identity();
         }
         view
     }
@@ -313,7 +334,11 @@ impl Workspace {
         self.executor.spawn(async move {
             while identity_changes.changed().await.is_ok() {
                 lander.send(|view, _| {
-                    if !view.tab.shows_identity() {
+                    let has_idp = view.directory().is_some_and(|directory| {
+                        directory.environment.settings.supports_oidc()
+                            || directory.environment.settings.supports_saml()
+                    });
+                    if !view.tab.shows_identity() && !has_idp {
                         return false;
                     }
                     if view.busy {
@@ -498,11 +523,158 @@ impl Workspace {
 
     /// Opens an editor in place of whatever editor was open, unchanged so far.
     fn open_editor(&mut self, editor: Editor) {
+        self.panel = None;
         self.editor = Some(editor);
         self.editor_dirty = false;
         self.discarding = false;
         self.open_menu = None;
+        self.update_popover_open = false;
         self.message.clear();
+    }
+
+    pub(crate) fn active_panel(&self) -> Option<WorkspacePanel> {
+        if let Some(panel) = self.panel {
+            return Some(panel);
+        }
+        match &self.editor {
+            Some(Editor::Environment { .. }) => Some(WorkspacePanel::EnvironmentSetup),
+            Some(Editor::Tools { .. }) => Some(WorkspacePanel::BulkTools),
+            Some(Editor::History { noun: "", .. }) => Some(WorkspacePanel::SyncTrace),
+            Some(Editor::History { .. }) => Some(WorkspacePanel::ResourceHistory),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_in_shell_editor(&self) -> bool {
+        matches!(
+            self.editor,
+            Some(Editor::Environment { .. } | Editor::Tools { .. } | Editor::History { .. })
+        )
+    }
+
+    pub(crate) fn open_panel(&mut self, panel: WorkspacePanel) {
+        if self.busy {
+            return;
+        }
+        self.open_menu = None;
+        self.update_popover_open = false;
+        match panel {
+            WorkspacePanel::EnvironmentSetup => {
+                let environment = self
+                    .directory()
+                    .map(|directory| directory.environment.clone());
+                self.edit_environment(environment.as_ref());
+            }
+            WorkspacePanel::BulkTools => self.open_tools(),
+            WorkspacePanel::OidcPlayground => {
+                self.editor = None;
+                self.editor_dirty = false;
+                self.discarding = false;
+                self.message.clear();
+                self.panel = Some(WorkspacePanel::OidcPlayground);
+            }
+            WorkspacePanel::ResourceHistory | WorkspacePanel::SyncTrace => {
+                self.editor = None;
+                self.editor_dirty = false;
+                self.discarding = false;
+                self.message.clear();
+                self.panel = Some(panel);
+            }
+        }
+    }
+
+    pub(crate) fn close_panel(&mut self) {
+        if self.busy {
+            return;
+        }
+        if self.panel.is_some() {
+            self.panel = None;
+            self.message.clear();
+            self.failed = false;
+            return;
+        }
+        if self.is_in_shell_editor() {
+            self.request_editor_dismiss();
+        }
+    }
+
+    pub(crate) fn dismiss_flash(&mut self) {
+        self.flash_dismissed_text = Some(self.message.clone());
+        self.message.clear();
+        self.failed = false;
+    }
+
+    pub(crate) fn visible_flash(&self) -> Option<(&str, bool)> {
+        if self.message.is_empty()
+            || self.flash_dismissed_text.as_deref() == Some(self.message.as_str())
+        {
+            return None;
+        }
+        Some((&self.message, self.failed))
+    }
+
+    pub(crate) fn any_fault_armed(&self) -> bool {
+        self.resilience_active() || self.resilience.manual.active()
+    }
+
+    pub(crate) fn armed_fault_summary(&self) -> Option<String> {
+        if let Some(run) = &self.resilience.run
+            && run.active()
+        {
+            return Some(format!("{} ({})", run.name, run.progress()));
+        }
+        if self.resilience.manual.active() {
+            return Some(format!("Next flow: {}", self.resilience.manual.describe()));
+        }
+        None
+    }
+
+    pub(crate) fn disarm_all_faults(&mut self) {
+        self.identity_command(|identity, id| {
+            identity.disarm_resilience(&id)?;
+            identity.disarm_faults(&id)?;
+            Ok("Armed faults disarmed".into())
+        });
+    }
+
+    pub(crate) fn active_protocols_label(&self) -> String {
+        let Some(directory) = self.directory() else {
+            return String::new();
+        };
+        let settings = &directory.environment.settings;
+        let mut parts = Vec::new();
+        if settings.supports_oidc() {
+            let configured = !settings.oidc_client_id.trim().is_empty()
+                && (!settings.oidc_redirect_uris.is_empty() || settings.allow_any_oidc_redirect)
+                && (settings.oidc_public_client || !settings.oidc_client_secret.trim().is_empty());
+            parts.push(if configured {
+                "OIDC"
+            } else {
+                "OIDC (incomplete)"
+            });
+        }
+        if settings.supports_saml() {
+            let configured = !settings.saml_acs_url.trim().is_empty();
+            parts.push(if configured {
+                "SAML"
+            } else {
+                "SAML (incomplete)"
+            });
+        }
+        if settings.scim_enabled {
+            parts.push("SCIM");
+        }
+        parts.join(" · ")
+    }
+
+    pub(crate) fn tunnel_footer_badge(&self) -> Option<(&'static str, &'static str)> {
+        match self.tunnel_snapshot.state() {
+            "connected" => Some(("Tunnel connected", "synced")),
+            "authorizing" => Some(("Tunnel needs GitHub auth", "pending")),
+            "failed" => Some(("Tunnel failed", "error")),
+            "connecting" => Some(("Tunnel connecting", "pending")),
+            _ => None,
+        }
     }
 
     fn edit_environment(&mut self, environment: Option<&Environment>) {
@@ -604,13 +776,21 @@ impl Workspace {
         if self.tab == Tab::Scim {
             self.refresh_scim();
         }
-        if self.tab.shows_identity() {
+        if self.tab.shows_identity()
+            || self.directory().is_some_and(|directory| {
+                directory.environment.settings.supports_oidc()
+                    || directory.environment.settings.supports_saml()
+            })
+        {
             self.refresh_identity();
         }
         self.selected_rows.clear();
         self.page = 0;
         self.status_filter = "All";
+        self.panel = None;
         self.editor = None;
+        self.open_menu = None;
+        self.update_popover_open = false;
         self.message.clear();
     }
 
@@ -622,7 +802,10 @@ impl Workspace {
         self.selected_rows.clear();
         self.page = 0;
         self.status_filter = "All";
+        self.panel = None;
         self.editor = None;
+        self.open_menu = None;
+        self.update_popover_open = false;
         self.message.clear();
         if tab == Tab::Scim {
             self.refresh_scim();
@@ -640,6 +823,7 @@ impl Workspace {
         if !self.busy
             && !self.account_locked()
             && !self.account_open
+            && self.panel.is_none()
             && self.editor.is_none()
             && matches!(self.tab, Tab::Users | Tab::Groups | Tab::Environments)
         {
@@ -656,7 +840,12 @@ impl Workspace {
 
     /// Refreshes the current page, as ⌘R does.
     pub(crate) fn refresh(&mut self) {
-        if self.busy || self.account_locked() || self.account_open || self.editor.is_some() {
+        if self.busy
+            || self.account_locked()
+            || self.account_open
+            || self.panel.is_some()
+            || self.editor.is_some()
+        {
             return;
         }
         match self.tab {

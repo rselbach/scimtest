@@ -1,4 +1,3 @@
-mod fills;
 mod icons;
 mod information;
 mod menus;
@@ -100,7 +99,6 @@ fn app(
             traffic_lights: Some((buttons + 4.0, buttons)),
             drag_regions: true,
         })
-        .compositor(fills::Fills::default())
         .standard_menus()
         .on_close(|_, _| finish());
     if let Some(argv) = argv {
@@ -146,6 +144,7 @@ fn app(
 }
 
 fn main() -> Result<()> {
+    rune::prewarm_gpu();
     rune::set_app_id("scimtest-desktop");
     let executor = tokio::runtime::Runtime::new()?;
     if let Some(state) = std::env::var_os("SCIMTEST_PREVIEW_STATE") {

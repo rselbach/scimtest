@@ -6,10 +6,12 @@ use crate::theme::Ui;
 
 impl Workspace {
     pub(super) fn close_editor(&mut self) {
+        self.panel = None;
         self.editor = None;
         self.editor_dirty = false;
         self.discarding = false;
         self.open_menu = None;
+        self.update_popover_open = false;
         self.message.clear();
     }
 

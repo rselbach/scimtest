@@ -10,17 +10,17 @@ pub static EYE: Icon = Icon {
 pub static USER: Icon = Icon {
     name: "scimtest-user",
     view: 16.0,
-    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" cx="8" cy="6" r="2.6"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M3 14c0-2.4 2.2-4 5-4s5 1.6 5 4"/>"#,
+    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" cx="8" cy="6" r="2.6"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3 14c0-2.4 2.2-4 5-4s5 1.6 5 4"/>"#,
 };
 pub static USERS: Icon = Icon {
     name: "scimtest-users",
     view: 16.0,
-    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" cx="5" cy="6" r="2.2"/><circle fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" cx="11" cy="6" r="1.9"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M1.5 13c0-2 1.6-3.2 3.5-3.2s3.5 1.2 3.5 3.2M9 13c0-1.4 1-2.4 2.5-2.4s2.5 1 2.5 2.4"/>"#,
+    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" cx="5" cy="6" r="2.2"/><circle fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" cx="11" cy="6" r="1.9"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M1.5 13c0-2 1.6-3.2 3.5-3.2s3.5 1.2 3.5 3.2M9 13c0-1.4 1-2.4 2.5-2.4s2.5 1 2.5 2.4"/>"#,
 };
 pub static ENVIRONMENTS: Icon = Icon {
     name: "scimtest-environments",
     view: 16.0,
-    body: r#"<rect fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" x="2.5" y="3" width="11" height="10" rx="2"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M5.5 6h5M5.5 8.5h5"/>"#,
+    body: r#"<rect fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" x="2.5" y="3" width="11" height="10" rx="2"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M5.5 6h5M5.5 8.5h5"/>"#,
 };
 pub static EDIT: Icon = Icon {
     name: "scimtest-edit",
@@ -60,35 +60,55 @@ pub static CHEVRON_RIGHT: Icon = Icon {
 pub static SHIELD: Icon = Icon {
     name: "scimtest-shield",
     view: 16.0,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 1.8 13 3.6v4c0 3-2.2 5.2-5 6.6-2.8-1.4-5-3.6-5-6.6v-4z"/>"#,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 1.5 13 3.5v3.8c0 3.1-2 5.7-5 7.2-3-1.5-5-4.1-5-7.2V3.5z"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="m8.8 4.7-2.6 3h2.2l-1.2 3.6 2.8-4H7.8z"/>"#,
 };
 pub static PULSE: Icon = Icon {
     name: "scimtest-pulse",
     view: 16.0,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M1.5 8h3l1.8-4 3 8 1.8-4h3.4"/>"#,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2 8h3l2-4 2 8 2-4h3"/>"#,
 };
 pub static TOOLS: Icon = Icon {
     name: "scimtest-tools",
     view: 16.0,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="m3 13 6-6M9.5 3.5a2.5 2.5 0 0 1 3 3L11 7.5 8.5 5z"/>"#,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3 13l4-4M9.5 3.5l3 3M8 5l3 3M10.5 2.5l3 3-6.5 6.5-3 1 1-3z"/>"#,
 };
 pub static GLOBE: Icon = Icon {
     name: "scimtest-globe",
     view: 16.0,
-    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" cx="8" cy="8" r="5.8"/><ellipse fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" cx="8" cy="8" rx="2.6" ry="5.8"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2.2 8h11.6"/>"#,
+    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" cx="8" cy="8" r="2.2"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 1.5v2M8 12.5v2M14.5 8h-2M3.5 8h-2M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4M12.6 12.6l-1.4-1.4M4.8 4.8L3.4 3.4"/>"#,
 };
 pub static LIFECYCLE: Icon = Icon {
     name: "scimtest-lifecycle",
     view: 16.0,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M2.5 5h8l-2-2M13.5 11h-8l2 2"/>"#,
+    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" cx="5" cy="5.5" r="2.2"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M1.5 13c0-2.1 1.5-3.4 3.5-3.4M9 5h5.5M12 2.5 14.5 5 12 7.5M14.5 11H9M11.5 8.5 9 11l2.5 2.5"/>"#,
 };
 pub static ID_CARD: Icon = Icon {
     name: "scimtest-id-card",
     view: 16.0,
-    body: r#"<rect fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" x="1.8" y="3.2" width="12.4" height="9.6" rx="2"/><circle fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" cx="5.6" cy="7.2" r="1.4"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M9 6.8h3M9 9.2h3M4 11.2h3"/>"#,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2.5 4.5h11v7h-11zM5 7h6M5 9h4"/>"#,
+};
+pub static SAML_DOC: Icon = Icon {
+    name: "scimtest-saml-doc",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3 2.5h7l3 3v8H3zM9.5 2.5V6H13M5.5 9h5M5.5 11h3.5"/>"#,
 };
 pub static COPY: Icon = Icon {
     name: "scimtest-copy",
     view: 16.0,
     body: r#"<rect fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" x="6" y="5" width="7" height="8" rx="1.2"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M3 10.5V4a1 1 0 0 1 1-1h6.5"/>"#,
+};
+pub static UPDATE_ARROW: Icon = Icon {
+    name: "scimtest-update-arrow",
+    view: 16.0,
+    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" cx="8" cy="8" r="6.2"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M8 4.8v5.4M5.6 8 8 10.4 10.4 8"/>"#,
+};
+pub static CLOSE: Icon = Icon {
+    name: "scimtest-close",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>"#,
+};
+pub static GITHUB: Icon = Icon {
+    name: "scimtest-github",
+    view: 24.0,
+    body: r#"<path fill="currentColor" d="M12 .7a11.5 11.5 0 0 0-3.64 22.42c.58.1.79-.25.79-.56v-2.22c-3.22.7-3.9-1.37-3.9-1.37-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.57-.3-5.27-1.29-5.27-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.16 1.18A10.96 10.96 0 0 1 12 6.13c.98 0 1.95.13 2.87.39 2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.71 5.39-5.29 5.68.42.36.79 1.07.79 2.16v3.24c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z"/>"#,
 };
