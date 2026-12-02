@@ -27,8 +27,8 @@ pub struct Shell {
     pub information_window: WindowHandle,
 }
 
-/// What the process stops when it ends: on macOS Quit the OS exits before `run` returns, so
-/// the window's close hook finishes it; a quit from the app returns from `run` instead.
+/// What the process stops when it ends: `on_close` and `on_quit` both run `finish()`, which
+/// is idempotent via `LIFETIME`, and `orderly_exit` ensures `try_run` returns cleanly.
 struct Lifetime {
     service: Option<Runtime>,
     updater: Option<Updater>,
@@ -100,7 +100,8 @@ fn app(
             drag_regions: true,
         })
         .standard_menus()
-        .on_close(|_, _| finish());
+        .on_close(|_, _| finish())
+        .on_quit(|_, _| finish());
     if let Some(argv) = argv {
         app = app.args(argv);
     }
@@ -144,6 +145,7 @@ fn app(
 }
 
 fn main() -> Result<()> {
+    rune::orderly_exit();
     rune::prewarm_gpu();
     rune::set_app_id("scimtest-desktop");
     let executor = tokio::runtime::Runtime::new()?;
