@@ -180,8 +180,8 @@ fn main() -> Result<()> {
         let cancel = update_cancel.clone();
         executor.spawn(async move { updater.run(cancel).await })
     });
-    eprintln!("scimtest Rust API: {url}");
-    eprintln!("Preview state: {}", state_file.display());
+    eprintln!("scimtest API: {url}");
+    eprintln!("State: {}", state_file.display());
     if LIFETIME
         .set(Mutex::new(Some(Lifetime {
             service: Some(service),

@@ -1,234 +1,108 @@
 name: Desktop packaging
 
-# Only desktop sources, packaging scripts, and Go dependencies can break these
-# builds in ways ci.yml misses, so other changes skip them. Pushes to main
-# catch packaging changes that land without a pull request.
 on:
   workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
       - .github/workflows/desktop-packaging.yml
-      - cmd/scimtest-desktop/**
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
+      - vendor/**
       - packaging/**
-      - go.mod
-      - go.sum
   push:
     branches: [main]
     paths:
       - .github/workflows/desktop-packaging.yml
-      - cmd/scimtest-desktop/**
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
+      - vendor/**
       - packaging/**
-      - go.mod
-      - go.sum
 
 permissions:
   contents: read
 
+env:
+  SCIMTEST_APPLICATION_PROFILE_ID: "00000000000000000000000000000000"
+  SCIMTEST_TUNNEL_SERVER: http://127.0.0.1:9
+
 jobs:
-  build:
-    name: scimtest-desktop-darwin-arm64
+  macos:
     runs-on: macos-26
-    env:
-      CGO_ENABLED: 1
-      GOARCH: arm64
-      MACOSX_DEPLOYMENT_TARGET: "26.0"
-      SCIMTEST_APPLICATION_PROFILE_ID: ${{ vars.SCIMTEST_APPLICATION_PROFILE_ID }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Check desktop application profile
-        shell: bash
-        run: |
-          if [[ ! "${SCIMTEST_APPLICATION_PROFILE_ID}" =~ ^[a-f0-9]{32}$ ]]; then
-            echo "::error::Set SCIMTEST_APPLICATION_PROFILE_ID to the application profile ID"
-            exit 1
-          fi
-      - name: Test desktop shell
-        run: go test -tags desktop ./cmd/scimtest-desktop
+      - uses: dtolnay/rust-toolchain@stable
       - name: Build desktop executable
-        shell: bash
+        run: ./packaging/rust/build-desktop.sh build/scimtest-desktop 0.0.0 macos
+      - name: Assemble and check application and DMG
         run: |
-          mkdir -p build dist
-          go build -tags desktop -trimpath \
-            -ldflags="-s -w -X=github.com/rselbach/scimtest/internal/web.tunnelApplicationProfileID=${SCIMTEST_APPLICATION_PROFILE_ID} -X=github.com/rselbach/scimtest/internal/web.tunnelReleaseProfileRequired=true" \
-            -o build/scimtest-desktop ./cmd/scimtest-desktop
-      - name: Package macOS preview app
-        shell: bash
-        run: |
-          printf 'Preview build %s.\n' "${GITHUB_RUN_NUMBER}" > build/release-notes.md
-          ./packaging/macos/build-app.sh \
-            build/scimtest-desktop \
-            build \
-            0.0.0 \
-            "${GITHUB_RUN_NUMBER}" \
-            build/release-notes.md
+          mkdir -p release
+          printf '# scimtest preview\n\nDisposable CI build.\n' > build/notes.md
+          ./packaging/macos/build-app.sh build/scimtest-desktop build 0.0.0 "${GITHUB_RUN_NUMBER}" build/notes.md
           ./packaging/macos/sign-app.sh build/scimtest.app -
-          codesign --verify --deep --strict --verbose=2 build/scimtest.app
-          ditto -c -k --sequesterRsrc --keepParent \
-            build/scimtest.app \
-            dist/scimtest-desktop-darwin-arm64.zip
+          codesign --verify --deep --strict build/scimtest.app
+          python3 packaging/rust/smoke-test.py build/scimtest.app/Contents/MacOS/scimtest --expect-account
+          ditto -c -k --sequesterRsrc --keepParent build/scimtest.app release/scimtest-desktop-darwin-arm64.zip
+          ./packaging/macos/create-dmg.sh build/scimtest.app release/scimtest-desktop-darwin-arm64.dmg
       - uses: actions/upload-artifact@v7
         with:
           name: scimtest-desktop-darwin-arm64
-          path: dist/scimtest-desktop-darwin-arm64.zip
+          path: release/*
           if-no-files-found: error
           retention-days: 14
 
-  build-linux:
-    name: scimtest-desktop-linux-amd64
-    runs-on: ubuntu-24.04
-    env:
-      CGO_ENABLED: 1
-      PKG_CONFIG: ${{ github.workspace }}/packaging/linux/pkg-config-webkit2gtk-4.1.sh
-      SCIMTEST_APPLICATION_PROFILE_ID: ${{ vars.SCIMTEST_APPLICATION_PROFILE_ID }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Install desktop dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            g++ \
-            libgtk-3-dev \
-            libwebkit2gtk-4.1-dev \
-            pkg-config \
-            xdotool \
-            xvfb
-      - name: Check desktop application profile
-        shell: bash
-        run: |
-          if [[ ! "${SCIMTEST_APPLICATION_PROFILE_ID}" =~ ^[a-f0-9]{32}$ ]]; then
-            echo "::error::Set SCIMTEST_APPLICATION_PROFILE_ID to the application profile ID"
-            exit 1
-          fi
-      - name: Build desktop executable
-        shell: bash
-        run: |
-          mkdir -p build dist
-          go build -tags desktop -trimpath \
-            -ldflags="-s -w -X=github.com/rselbach/scimtest/internal/web.tunnelApplicationProfileID=${SCIMTEST_APPLICATION_PROFILE_ID} -X=github.com/rselbach/scimtest/internal/web.tunnelReleaseProfileRequired=true" \
-            -o build/scimtest-desktop ./cmd/scimtest-desktop
-      - name: Package Linux preview
-        run: |
-          ./packaging/linux/build-deb.sh \
-            build/scimtest-desktop \
-            dist/scimtest-desktop_0.0.0_linux_amd64.deb \
-            0.0.0 \
-            amd64
-          dpkg-deb --info dist/scimtest-desktop_0.0.0_linux_amd64.deb
-          dpkg-deb --contents dist/scimtest-desktop_0.0.0_linux_amd64.deb
-      - name: Install preview package
-        run: sudo apt-get install -y ./dist/scimtest-desktop_0.0.0_linux_amd64.deb
-      - name: Smoke-test installed desktop app
-        run: xvfb-run -a ./packaging/linux/smoke-test.sh /usr/bin/scimtest-desktop
-      - uses: actions/upload-artifact@v7
-        with:
-          name: scimtest-desktop-linux-amd64
-          path: dist/scimtest-desktop_0.0.0_linux_amd64.deb
-          if-no-files-found: error
-          retention-days: 14
-
-  build-linux-native:
-    name: scimtest-desktop-linux-${{ matrix.package }}-x86_64
+  linux:
     runs-on: ubuntu-24.04
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - package: rpm
+          - kind: deb
+            container: ubuntu:24.04
+          - kind: rpm
             container: fedora:44
-          - package: arch
+          - kind: pkg.tar.zst
             container: archlinux:base-devel
-    env:
-      CGO_ENABLED: 1
-      PKG_CONFIG: ${{ github.workspace }}/packaging/linux/pkg-config-webkit2gtk-4.1.sh
-      SCIMTEST_APPLICATION_PROFILE_ID: ${{ vars.SCIMTEST_APPLICATION_PROFILE_ID }}
     steps:
-      - name: Install Fedora build dependencies
-        if: matrix.package == 'rpm'
-        run: |
-          dnf install -y \
-            gcc-c++ \
-            git \
-            gtk3-devel \
-            pkgconf-pkg-config \
-            rpm-build \
-            webkit2gtk4.1-devel \
-            xdotool \
-            xorg-x11-server-Xvfb
-      - name: Install Arch build dependencies
-        if: matrix.package == 'arch'
-        run: |
-          pacman -Syu --noconfirm \
-            base-devel \
-            git \
-            gtk3 \
-            webkit2gtk-4.1 \
-            xdotool \
-            xorg-server-xvfb \
-            xorg-xauth
       - uses: actions/checkout@v7
-      - name: Trust container checkout
-        run: git config --global --add safe.directory "$(pwd)"
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Check desktop application profile
-        shell: bash
-        run: |
-          if [[ ! "${SCIMTEST_APPLICATION_PROFILE_ID}" =~ ^[a-f0-9]{32}$ ]]; then
-            echo "::error::Set SCIMTEST_APPLICATION_PROFILE_ID to the application profile ID"
-            exit 1
-          fi
-      - name: Test desktop shell
-        run: go test -tags desktop ./cmd/scimtest-desktop
+      - name: Install desktop and package dependencies
+        run: ./packaging/rust/install-linux-deps.sh
+      - uses: dtolnay/rust-toolchain@stable
       - name: Build desktop executable
-        shell: bash
+        env:
+          PACKAGE_KIND: ${{ matrix.kind }}
+        run: ./packaging/rust/build-desktop.sh build/scimtest-desktop 0.0.0 "${PACKAGE_KIND}"
+      - name: Build and install Debian package
+        if: matrix.kind == 'deb'
         run: |
-          mkdir -p build dist
-          go build -tags desktop -trimpath \
-            -ldflags="-s -w -X=github.com/rselbach/scimtest/internal/web.tunnelApplicationProfileID=${SCIMTEST_APPLICATION_PROFILE_ID} -X=github.com/rselbach/scimtest/internal/web.tunnelReleaseProfileRequired=true" \
-            -o build/scimtest-desktop ./cmd/scimtest-desktop
-      - name: Package RPM
-        if: matrix.package == 'rpm'
+          mkdir -p release
+          ./packaging/linux/build-deb.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_amd64.deb 0.0.0 amd64
+          dpkg-deb --info release/scimtest-desktop_0.0.0_linux_amd64.deb
+          apt-get install -y ./release/scimtest-desktop_0.0.0_linux_amd64.deb
+      - name: Build and install RPM
+        if: matrix.kind == 'rpm'
         run: |
-          ./packaging/linux/build-rpm.sh \
-            build/scimtest-desktop \
-            dist/scimtest-desktop_0.0.0_linux_x86_64.rpm \
-            0.0.0 \
-            amd64
-          rpm -qip dist/*.rpm
-          rpm -qlp dist/*.rpm
-          dnf install -y dist/*.rpm
-      - name: Package Arch Linux
-        if: matrix.package == 'arch'
+          mkdir -p release
+          ./packaging/linux/build-rpm.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_x86_64.rpm 0.0.0 amd64
+          rpm -qip release/scimtest-desktop_0.0.0_linux_x86_64.rpm
+          dnf install -y release/scimtest-desktop_0.0.0_linux_x86_64.rpm
+      - name: Build and install Arch package
+        if: matrix.kind == 'pkg.tar.zst'
         run: |
-          package_path="dist/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst"
+          mkdir -p release
           useradd --create-home package-builder
-          chown -R package-builder:package-builder build dist
-          runuser -u package-builder -- \
-            ./packaging/linux/build-arch-package.sh \
-              build/scimtest-desktop \
-              "${package_path}" \
-              0.0.0 \
-              amd64
-          pacman -Qip "${package_path}"
-          pacman -Qlp "${package_path}"
-          pacman -U --noconfirm "${package_path}"
-      - name: Smoke-test installed desktop app
-        run: xvfb-run -a ./packaging/linux/smoke-test.sh /usr/bin/scimtest-desktop
+          chown -R package-builder:package-builder build release
+          runuser -u package-builder -- ./packaging/linux/build-arch-package.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst 0.0.0 amd64
+          pacman -Qip release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst
+          pacman -U --noconfirm release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst
+      - name: Verify installed desktop window and runtime
+        run: dbus-run-session -- xvfb-run -a python3 packaging/rust/smoke-test.py /usr/bin/scimtest-desktop --expect-account
       - uses: actions/upload-artifact@v7
         with:
-          name: scimtest-desktop-linux-${{ matrix.package }}-x86_64
-          path: dist/*
+          name: scimtest-desktop-linux-${{ matrix.kind }}
+          path: release/*
           if-no-files-found: error
           retention-days: 14

@@ -8,7 +8,7 @@ implementations without touching a real IDP. It combines:
 - a SAML HTTP-POST test IDP
 - a SCIM sync control surface for local users and groups
 
-Everything runs in a local web UI or through the [local JSON API](docs/api.md).
+Everything runs in the native desktop app or through the [local JSON API](docs/api.md).
 Agents can configure environments, manage directories, run protocol flows,
 sync SCIM resources, and inspect results without a browser. See
 [Automate a local instance](docs/automation.md) for a complete example.
@@ -61,16 +61,23 @@ identity, so the public tunnel is unavailable and OIDC/SAML are served on
 this machine only:
 
 ```sh
-go run ./cmd/scimtest
+cargo run --locked -p scimtest-core --bin scimtest --
 ```
 
 ### Desktop app
 
-The native WebView app reuses the same Go server and embedded UI without an
-Electron or JavaScript rewrite. It requires a GitHub account linked in the app
-before the admin UI or local test endpoints unlock. See
-[the desktop documentation](docs/desktop.md) for preview artifacts, local build
-steps, the authentication design, and release packaging details.
+The native [Rune](https://github.com/anomalyco/rune) desktop app runs the Rust
+identity engine in the same process without a WebView. Release builds require a
+GitHub account linked in the app before the workspace or local test endpoints
+unlock. Launch the desktop app from source with:
+
+```sh
+cargo run --locked -p scimtest-desktop
+```
+
+See [the desktop documentation](docs/desktop.md) for local build steps,
+headless rendering checks, the authentication design, and release packaging
+details.
 
 ## Quick start
 
@@ -440,7 +447,7 @@ one, since only one process runs per state file; launching `scimtest`
 again just opens the existing admin UI. Before schema migrations, a copy
 of the database is written to a `backups/` directory next to it.
 
-**Source-only browser runner.** `go run ./cmd/scimtest --help` lists the
+**Headless API runner.** `cargo run --locked -p scimtest-core --bin scimtest -- --help` lists the
 development CLI flags. Use `--no-open` to start without opening a browser and
 `--debug` to print redacted OIDC and SAML interactions to stdout
 (`--debug-secrets` includes raw credentials; its output is sensitive). This

@@ -39,7 +39,7 @@ If an instance is needed, start the installed desktop app or run this from a
 scimtest source checkout with a task-specific state path:
 
 ```sh
-go run ./cmd/scimtest --no-open --state-file "${SCIMTEST_STATE}"
+cargo run --locked -p scimtest-core --bin scimtest -- --no-open --state-file "${SCIMTEST_STATE}"
 ```
 
 Keep a server you start in the host's supported persistent process runner.

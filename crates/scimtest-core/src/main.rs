@@ -15,7 +15,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
     };
-    eprintln!("scimtest Rust API: {}", service.url);
-    eprintln!("Preview state: {}", service.state_file.display());
+    eprintln!("scimtest API: {}", service.url);
+    eprintln!("State: {}", service.state_file.display());
     service.run_until_signal().await
 }
