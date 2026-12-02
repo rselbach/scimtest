@@ -129,15 +129,27 @@ fn full_instance_limit_preserves_revocations_and_permits_existing_identity() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path().join("server.json")).unwrap();
     let profile = store.create_profile(settings(42)).unwrap();
+    let now = Utc::now();
     {
         let mut data = store.read().unwrap();
         let profile = data.application_profiles.get_mut(&profile.id).unwrap();
+        profile.instances.insert(
+            "revoked-0".into(),
+            Instance {
+                public_key: "abed-key".into(),
+                revoked: true,
+                created_at: now - Duration::days(200),
+                last_used_at: now,
+                ..Instance::default()
+            },
+        );
         for index in 0..MAX_INSTANCES {
             profile.instances.insert(
-                format!("revoked-{index}"),
+                format!("active-{index}"),
                 Instance {
                     public_key: "abed-key".into(),
-                    revoked: true,
+                    created_at: now,
+                    last_used_at: now,
                     ..Instance::default()
                 },
             );
@@ -167,7 +179,7 @@ fn full_instance_limit_preserves_revocations_and_permits_existing_identity() {
     assert_eq!(store.profile(&profile.id).unwrap().unwrap(), want);
     assert_eq!(
         store
-            .prune_idle_instances(&profile.id, Utc::now(), &BTreeSet::new())
+            .prune_idle_instances(&profile.id, now - Duration::minutes(1), &BTreeSet::new())
             .unwrap(),
         0
     );
@@ -179,7 +191,7 @@ fn full_instance_limit_preserves_revocations_and_permits_existing_identity() {
     store
         .enroll_instance(
             &profile.id,
-            "revoked-0",
+            "active-0",
             "abed-key",
             EnrollmentActor {
                 github_user_id: 102,
@@ -188,11 +200,11 @@ fn full_instance_limit_preserves_revocations_and_permits_existing_identity() {
         )
         .unwrap();
     store
-        .remember_tunnel(&profile.id, "revoked-0", "abed-and-troy", true)
+        .remember_tunnel(&profile.id, "active-0", "abed-and-troy", true)
         .unwrap();
     assert_eq!(
         store.profile(&profile.id).unwrap().unwrap().instances.len(),
-        MAX_INSTANCES
+        MAX_INSTANCES + 1
     );
     assert_eq!(
         store
@@ -206,11 +218,70 @@ fn full_instance_limit_preserves_revocations_and_permits_existing_identity() {
     cloned.instances.clear();
     assert_eq!(
         store.profile(&profile.id).unwrap().unwrap().instances.len(),
-        MAX_INSTANCES
+        MAX_INSTANCES + 1
     );
     assert_eq!(
         store.profile(&profile.id).unwrap().unwrap().settings.routes[0].methods,
         ["GET"]
+    );
+}
+
+#[test]
+fn revoked_instances_do_not_exhaust_active_limit_and_retained_active_is_not_pruned() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path().join("server.json")).unwrap();
+    let profile = store.create_profile(settings(42)).unwrap();
+    let stale_active_id = "greendale-active-long-lived";
+    let now = Utc::now();
+    {
+        let mut data = store.read().unwrap();
+        let profile = data.application_profiles.get_mut(&profile.id).unwrap();
+        for index in 0..MAX_INSTANCES {
+            profile.instances.insert(
+                format!("revoked-{index}"),
+                Instance {
+                    public_key: "abed-key".into(),
+                    github_user_id: 7,
+                    github_login: "troy-barnes".into(),
+                    revoked: true,
+                    created_at: now - Duration::hours(1),
+                    last_used_at: now - Duration::hours(1),
+                    ..Instance::default()
+                },
+            );
+        }
+        profile.instances.insert(
+            stale_active_id.into(),
+            Instance {
+                public_key: "abed-key".into(),
+                github_user_id: 9,
+                github_login: "abed-nadir".into(),
+                tunnel_id: "study-table-club".into(),
+                created_at: now - Duration::days(200),
+                last_used_at: now - Duration::days(200),
+                ..Instance::default()
+            },
+        );
+    }
+    let retained = BTreeSet::from([stale_active_id.to_owned()]);
+    store
+        .enroll_instance_with_retained(
+            &profile.id,
+            "greendale-fresh-install",
+            "annie-key",
+            EnrollmentActor {
+                github_user_id: 11,
+                github_login: "annie-edison".into(),
+            },
+            &retained,
+        )
+        .unwrap();
+    assert!(
+        store
+            .instance(&profile.id, stale_active_id)
+            .unwrap()
+            .is_some(),
+        "connected installation must not be age-pruned"
     );
 }
 

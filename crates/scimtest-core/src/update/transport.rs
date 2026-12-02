@@ -8,6 +8,9 @@ use std::{
     time::Duration,
 };
 
+const FEED_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 pub fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
@@ -40,21 +43,30 @@ pub fn http_client() -> Result<reqwest::Client> {
 }
 
 pub async fn read_feed(client: &reqwest::Client, url: &str, public_key: &str) -> Result<Release> {
-    let mut response = client.get(url).send().await.context("Fetch update feed")?;
-    ensure!(
-        response.status() == reqwest::StatusCode::OK,
-        "fetch update feed: {}",
-        response.status()
-    );
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.context("Read update feed")? {
+    tokio::time::timeout(FEED_FETCH_TIMEOUT, async {
+        let mut response = client
+            .get(url)
+            .timeout(FEED_FETCH_TIMEOUT)
+            .send()
+            .await
+            .context("Fetch update feed")?;
         ensure!(
-            body.len() + chunk.len() <= MAX_FEED_BYTES,
-            "update feed is too large"
+            response.status() == reqwest::StatusCode::OK,
+            "fetch update feed: {}",
+            response.status()
         );
-        body.extend_from_slice(&chunk);
-    }
-    verify_feed(&body, public_key)
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.context("Read update feed")? {
+            ensure!(
+                body.len() + chunk.len() <= MAX_FEED_BYTES,
+                "update feed is too large"
+            );
+            body.extend_from_slice(&chunk);
+        }
+        verify_feed(&body, public_key)
+    })
+    .await
+    .context("Fetch update feed timed out")?
 }
 
 pub async fn download(
@@ -116,56 +128,60 @@ pub async fn download(
         file.set_len(0)?;
         offset = 0;
     }
-    let mut request = client.get(&artifact.url);
+    let mut request = client.get(&artifact.url).timeout(DOWNLOAD_TIMEOUT);
     if offset > 0 {
         request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
     }
-    let mut response = request.send().await.context("Download update")?;
-    match response.status() {
-        reqwest::StatusCode::PARTIAL_CONTENT
-            if offset > 0 && range_start(&response) == Some(offset) =>
-        {
-            use std::io::{Seek, SeekFrom};
-            file.seek(SeekFrom::End(0))?;
+    tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
+        let mut response = request.send().await.context("Download update")?;
+        match response.status() {
+            reqwest::StatusCode::PARTIAL_CONTENT
+                if offset > 0 && range_start(&response) == Some(offset) =>
+            {
+                use std::io::{Seek, SeekFrom};
+                file.seek(SeekFrom::End(0))?;
+            }
+            reqwest::StatusCode::OK => {
+                file.set_len(0)?;
+                offset = 0;
+            }
+            status => anyhow::bail!("download update: {status}"),
         }
-        reqwest::StatusCode::OK => {
-            file.set_len(0)?;
-            offset = 0;
+        while let Some(chunk) = response.chunk().await.context("Read update download")? {
+            offset += chunk.len() as u64;
+            if offset > artifact.size {
+                drop(file);
+                std::fs::remove_file(&path)?;
+                anyhow::bail!("the download is larger than the signed size");
+            }
+            file.write_all(&chunk).context("Write update download")?;
         }
-        status => anyhow::bail!("download update: {status}"),
-    }
-    while let Some(chunk) = response.chunk().await.context("Read update download")? {
-        offset += chunk.len() as u64;
-        if offset > artifact.size {
+        file.sync_all()?;
+        ensure!(
+            offset == artifact.size,
+            "incomplete update download: {offset} of {} bytes",
+            artifact.size
+        );
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(0))?;
+        let mut hash = Sha256::new();
+        let mut buffer = [0; 64 * 1024];
+        loop {
+            let length = file.read(&mut buffer)?;
+            if length == 0 {
+                break;
+            }
+            hash.update(&buffer[..length]);
+        }
+        if format!("{:x}", hash.finalize()) != artifact.sha256 {
             drop(file);
             std::fs::remove_file(&path)?;
-            anyhow::bail!("the download is larger than the signed size");
+            anyhow::bail!("the download does not match the signed SHA-256");
         }
-        file.write_all(&chunk).context("Write update download")?;
-    }
-    file.sync_all()?;
-    ensure!(
-        offset == artifact.size,
-        "incomplete update download: {offset} of {} bytes",
-        artifact.size
-    );
-    use std::io::{Seek, SeekFrom};
-    file.seek(SeekFrom::Start(0))?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let length = file.read(&mut buffer)?;
-        if length == 0 {
-            break;
-        }
-        hash.update(&buffer[..length]);
-    }
-    if format!("{:x}", hash.finalize()) != artifact.sha256 {
-        drop(file);
-        std::fs::remove_file(&path)?;
-        anyhow::bail!("the download does not match the signed SHA-256");
-    }
-    Ok(path)
+        Ok(path)
+    })
+    .await
+    .context("Download update timed out")?
 }
 
 fn range_start(response: &reqwest::Response) -> Option<u64> {

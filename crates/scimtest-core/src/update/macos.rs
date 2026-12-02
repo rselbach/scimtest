@@ -219,23 +219,33 @@ impl Installer for MacInstaller {
 
     fn remove_leftovers(&self) {
         let cleanup = || -> Result<()> {
+            let uid = unsafe { libc::geteuid() };
             let installed = self.bundle.canonicalize()?;
             for entry in std::fs::read_dir(installed.parent().context("Find app directory")?)? {
                 let entry = entry?;
-                if !entry.file_type()?.is_dir()
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir())
                     || !entry.file_name().to_string_lossy().starts_with(PREFIX)
                 {
                     continue;
                 }
                 let folder = entry.path();
+                let Ok(dir_meta) = std::fs::symlink_metadata(&folder) else {
+                    continue;
+                };
+                if !dir_meta.is_dir() || dir_meta.uid() != uid {
+                    continue;
+                }
                 let receipt = OpenOptions::new()
                     .read(true)
-                    .custom_flags(libc::O_NOFOLLOW)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
                     .open(folder.join(RECEIPT));
                 let Ok(receipt) = receipt else {
                     continue;
                 };
-                if !receipt.metadata()?.is_file() || lock(&receipt).is_err() {
+                let Ok(meta) = receipt.metadata() else {
+                    continue;
+                };
+                if !meta.is_file() || meta.uid() != uid || lock(&receipt).is_err() {
                     continue;
                 }
                 let found: Result<Receipt, _> = serde_json::from_reader((&receipt).take(4096));
@@ -274,11 +284,15 @@ fn lock(file: &File) -> Result<()> {
 fn check_owned(bundle: &Bundle) -> Result<()> {
     let held = bundle.receipt.metadata()?;
     let path = bundle.folder.join(RECEIPT);
+    let receipt = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
     ensure!(
-        same_file(&held, &std::fs::symlink_metadata(&path)?),
+        same_file(&held, &receipt.metadata()?),
         "the staged update lost its receipt"
     );
-    let found: Receipt = serde_json::from_reader(File::open(path)?.take(4096))?;
+    let found: Receipt = serde_json::from_reader(receipt.take(4096))?;
     ensure!(
         found
             == Receipt {

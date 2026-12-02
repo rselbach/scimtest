@@ -27,9 +27,10 @@ pub(crate) fn same_host(a: &str, b: &str) -> bool {
 }
 
 pub(crate) fn host_allowed(host: &str, configured: &str) -> bool {
-    if same_host(host, configured) {
-        return true;
-    }
+    same_host(host, configured) || is_loopback_host(host)
+}
+
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     let host = hostname(host);
     host == "localhost"
         || host

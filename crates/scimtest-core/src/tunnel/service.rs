@@ -453,8 +453,13 @@ impl Service {
             state.closing = true;
             state.generation = state.generation.wrapping_add(1);
             state.snapshot.connected = false;
+            state.snapshot.starting = false;
+            state.snapshot.retry_available = false;
             state.snapshot.public_url = None;
             state.snapshot.client_ip = None;
+            state.snapshot.enrollment_url.clear();
+            state.snapshot.enrollment_code.clear();
+            state.authorization_url.clear();
             if let Some(worker) = &state.worker {
                 worker.cancel.cancel();
             }

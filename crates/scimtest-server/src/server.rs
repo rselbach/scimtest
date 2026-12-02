@@ -202,14 +202,21 @@ async fn dispatch(
             response
         }
         "/" if state.public_host(&host) => {
-            let mut response = Response::new(Body::empty());
-            *response.status_mut() = StatusCode::FOUND;
-            if let Ok(location) = HeaderValue::from_str(&format!(
-                "{}://{}/",
-                state.config.public_scheme, state.config.dashboard_domain
-            )) {
-                response.headers_mut().insert("location", location);
-            }
+            let mut response = text_response(
+                StatusCode::OK,
+                "text/html; charset=utf-8",
+                include_str!("../templates/moved.html"),
+            );
+            response.headers_mut().insert(
+                "cache-control",
+                HeaderValue::from_static("public, max-age=300"),
+            );
+            response.headers_mut().insert(
+                "content-security-policy",
+                HeaderValue::from_static(
+                    "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                ),
+            );
             response
         }
         _ => {

@@ -11,10 +11,16 @@ use chrono::{DateTime, Duration, Utc};
 use scimtest_protocol::Message;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, net::SocketAddr};
+use std::{
+    collections::{BTreeSet, HashMap},
+    net::SocketAddr,
+};
 
 pub(crate) type Hash = [u8; 32];
 const CONFIRM_COOKIE: &str = "scimtest_enroll_confirm";
+pub(crate) const ENROLLMENTS_PER_USER_LIMIT: usize = 20;
+pub(crate) const USER_ENROLLMENT_THROTTLED: &str =
+    "too many installation authorizations for this GitHub account; try again later";
 pub(crate) const LIMIT_REACHED: &str =
     "this account has reached scimtest's installation limit for this application";
 pub(crate) const EXPIRED: &str = "installation authorization is invalid or expired";
@@ -48,6 +54,7 @@ pub(crate) struct EnrollmentState {
     pub oauth: HashMap<String, OAuthIntent>,
     pub replacements: HashMap<Hash, ReplacementIntent>,
     approvals: HashMap<String, Vec<DateTime<Utc>>>,
+    user_approvals: HashMap<i64, Vec<DateTime<Utc>>>,
 }
 
 impl EnrollmentState {
@@ -68,6 +75,10 @@ impl EnrollmentState {
             times.retain(|time| *time > now - Duration::hours(1));
             !times.is_empty()
         });
+        self.user_approvals.retain(|_, times| {
+            times.retain(|time| *time > now - Duration::hours(1));
+            !times.is_empty()
+        });
     }
 
     pub fn remove(&mut self, hash: Hash) {
@@ -82,6 +93,7 @@ impl EnrollmentState {
 
     pub fn approve(&mut self, hash: Hash, user: GitHubUser, now: DateTime<Utc>) {
         if let Some(pending) = self.pending.get_mut(&hash) {
+            let user_id = user.id;
             pending.actor = Some(user);
             pending.approved_at = Some(now);
             self.handoffs.remove(&pending.handoff);
@@ -89,9 +101,14 @@ impl EnrollmentState {
                 .entry(pending.ip.clone())
                 .or_default()
                 .push(now);
+            self.user_approvals.entry(user_id).or_default().push(now);
         }
         self.replacements
             .retain(|_, intent| intent.enrollment != hash);
+    }
+
+    pub fn user_approval_count(&self, user: i64) -> usize {
+        self.user_approvals.get(&user).map_or(0, Vec::len)
     }
 
     pub fn approved_count(&self, hash: Hash, profile: &str, user: i64) -> usize {
@@ -248,7 +265,7 @@ impl State {
                     );
                 }
             };
-            let mut response = self.page("enrollment.html", json!({"UserCode":code,"CSRFToken":csrf,"ApplicationName":profile.settings.name,"InstanceFingerprint":pending.binding.instance,"ShowVerificationCode":field(&query,"presentation") != "desktop"}));
+            let mut response = self.page("enrollment.html", json!({"UserCode":code,"CSRFToken":csrf,"ApplicationName":profile.settings.name,"InstanceFingerprint":pending.binding.instance,"ShowVerificationCode":true}));
             self.set_cookie(&mut response, CONFIRM_COOKIE, &csrf, "Strict; Max-Age=600");
             return response;
         }
@@ -312,19 +329,37 @@ impl State {
             return error(StatusCode::GONE, EXPIRED);
         }
         let handoff_hash = hash(handoff);
-        let device = {
+        let (device, pending) = {
             let mut state = lock(&self.enrollment);
             state.prune(Utc::now());
-            state.handoffs.remove(&handoff_hash).filter(|hash| {
+            let entry = state.handoffs.remove(&handoff_hash).and_then(|hash| {
                 state
                     .pending
-                    .get(hash)
-                    .is_some_and(|pending| pending.approved_at.is_none())
-            })
+                    .get(&hash)
+                    .filter(|pending| pending.approved_at.is_none())
+                    .cloned()
+                    .map(|pending| (hash, pending))
+            });
+            match entry {
+                Some(entry) => entry,
+                None => return error(StatusCode::GONE, EXPIRED),
+            }
         };
-        let Some(device) = device else {
-            return error(StatusCode::GONE, EXPIRED);
-        };
+        let fetch_site = auth::header(request.headers(), "sec-fetch-site").trim();
+        let client_ip = network::enrollment_ip(&network::client_ip(
+            peer,
+            request.headers(),
+            self.config.behind_proxy,
+            &self.trusted,
+        ));
+        let same_network = pending.ip.is_empty() || client_ip == pending.ip;
+        if (!fetch_site.is_empty() && fetch_site != "none") || !same_network {
+            let code: String =
+                url::form_urlencoded::byte_serialize(pending.user_code.as_bytes()).collect();
+            let mut response = auth::redirect(&format!("/enroll?code={code}"));
+            *response.status_mut() = StatusCode::SEE_OTHER;
+            return response;
+        }
         let response = self
             .begin_oauth(request, peer, Some(device))
             .unwrap_or_else(|_| {
@@ -355,6 +390,9 @@ impl State {
                 .ok_or_else(|| anyhow::anyhow!(EXPIRED))?;
             if pending.approved_at.is_some() {
                 bail!("installation authorization was already used");
+            }
+            if state.user_approval_count(user.id) >= ENROLLMENTS_PER_USER_LIMIT {
+                bail!(USER_ENROLLMENT_THROTTLED);
             }
             self.prune_idle(&pending.binding.profile)?;
             let count = self
@@ -397,7 +435,7 @@ impl State {
             .actor
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("github enrollment identity is required"))?;
-        self.store.enroll_instance(
+        self.store.enroll_instance_with_retained(
             &binding.profile,
             &binding.instance,
             &binding.key,
@@ -405,17 +443,22 @@ impl State {
                 github_user_id: actor.id,
                 github_login: actor.login.clone(),
             },
+            &self.active_instance_ids(&binding.profile),
         )?;
         state.remove(device);
         Ok(())
     }
 
-    pub fn prune_idle(&self, profile: &str) -> Result<()> {
-        let active = lock(&self.tunnels)
+    pub fn active_instance_ids(&self, profile: &str) -> BTreeSet<String> {
+        lock(&self.tunnels)
             .values()
             .filter(|tunnel| tunnel.profile_id == profile)
             .map(|tunnel| tunnel.instance_id.clone())
-            .collect();
+            .collect()
+    }
+
+    pub fn prune_idle(&self, profile: &str) -> Result<()> {
+        let active = self.active_instance_ids(profile);
         self.store.prune_idle_instances(
             profile,
             Utc::now() - Duration::days(crate::application::INSTANCE_MAX_IDLE_DAYS),

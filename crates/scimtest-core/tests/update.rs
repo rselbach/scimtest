@@ -40,6 +40,26 @@ fn signed_feed_rejects_tampering_and_untrusted_artifacts() {
             "/notes_url",
             json!("https://citycollege.example/notes"),
         ),
+        (
+            "notes-traversal",
+            "/notes_url",
+            json!("https://github.com/rselbach/scimtest/../other/repo"),
+        ),
+        (
+            "notes-encoded-dotdot",
+            "/notes_url",
+            json!("https://github.com/rselbach/scimtest/%2e%2e/other/repo"),
+        ),
+        (
+            "notes-query",
+            "/notes_url",
+            json!("https://github.com/rselbach/scimtest/releases/tag/v2.1.0?from=greendale"),
+        ),
+        (
+            "notes-fragment",
+            "/notes_url",
+            json!("https://github.com/rselbach/scimtest/releases/tag/v2.1.0#greendale"),
+        ),
         ("sha256", "/artifacts/0/sha256", json!("not-a-sha256")),
         ("size", "/artifacts/0/size", json!(0)),
         ("large", "/artifacts/0/size", json!(2147483649u64)),
@@ -60,6 +80,16 @@ fn signed_feed_rejects_tampering_and_untrusted_artifacts() {
             "traversal",
             "/artifacts/0/url",
             json!("https://github.com/rselbach/scimtest/releases/download/../scimtest.deb"),
+        ),
+        (
+            "encoded-dotdot",
+            "/artifacts/0/url",
+            json!("https://github.com/rselbach/scimtest/releases/download/%2e%2e/onda/a.zip"),
+        ),
+        (
+            "encoded-slash",
+            "/artifacts/0/url",
+            json!("https://github.com/rselbach/scimtest/releases/download/v2%2fscimtest.deb"),
         ),
         (
             "highlight",
@@ -259,5 +289,61 @@ async fn linux_offers_its_signed_package_and_preserves_the_offer_on_network_fail
     );
     updater.check().await.unwrap();
     assert_eq!(updater.snapshot().status, Status::Idle);
+    task.abort();
+}
+
+#[tokio::test]
+async fn cancelling_in_flight_check_cancels_the_http_request() {
+    use axum::routing::get;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let dropped = Arc::new(tokio::sync::Notify::new());
+    let started_handler = started.clone();
+    let dropped_handler = dropped.clone();
+    struct DropGuard(Arc<tokio::sync::Notify>);
+    impl Drop for DropGuard {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    let (url, task) = server(axum::Router::new().route(
+        "/feed",
+        get(move || {
+            let started = started_handler.clone();
+            let dropped = dropped_handler.clone();
+            async move {
+                let _guard = DropGuard(dropped);
+                started.notify_one();
+                std::future::pending::<Vec<u8>>().await
+            }
+        }),
+    ))
+    .await;
+    let temporary = tempfile::tempdir().unwrap();
+    let updater = Updater::new(Config {
+        feed_url: format!("{url}/feed"),
+        public_key: key(),
+        current: Install {
+            version: "2.0.0".into(),
+            build: 20,
+            os_version: [0; 3],
+        },
+        platform: Platform {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            kind: "deb".into(),
+        },
+        state_dir: temporary.path().into(),
+        installer: None,
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+    })
+    .unwrap();
+    let check = tokio::spawn(async move { updater.check().await });
+    tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+        .await
+        .unwrap();
+    check.abort();
+    tokio::time::timeout(std::time::Duration::from_secs(2), dropped.notified())
+        .await
+        .unwrap();
     task.abort();
 }

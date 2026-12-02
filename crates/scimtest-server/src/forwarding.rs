@@ -146,6 +146,7 @@ pub(crate) async fn forward(
     };
     *response.status_mut() = u16::try_from(status)
         .ok()
+        .filter(|&status| (200..=599).contains(&status))
         .and_then(|status| StatusCode::from_u16(status).ok())
         .unwrap_or(StatusCode::BAD_GATEWAY);
     for (name, values) in message.header {
@@ -159,5 +160,82 @@ pub(crate) async fn forward(
         }
     }
     network::remove_hop_headers(response.headers_mut());
+    response.headers_mut().remove("content-length");
+    strip_set_cookie_domains(response.headers_mut());
     response
+}
+
+pub(crate) fn strip_set_cookie_domains(headers: &mut axum::http::HeaderMap) {
+    let cleaned: Vec<HeaderValue> = headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|raw| {
+            let raw = raw.to_str().ok()?;
+            let mut parts = raw.split(';');
+            let first = parts.next()?;
+            let mut kept = vec![first];
+            for part in parts {
+                let trimmed = part.trim();
+                let name = trimmed.split_once('=').map_or(trimmed, |(name, _)| name);
+                if name.eq_ignore_ascii_case("domain") {
+                    continue;
+                }
+                kept.push(part);
+            }
+            HeaderValue::from_str(&kept.join(";")).ok()
+        })
+        .collect();
+    if cleaned.is_empty() && headers.get("set-cookie").is_none() {
+        return;
+    }
+    headers.remove("set-cookie");
+    for value in cleaned {
+        headers.append("set-cookie", value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    #[test]
+    fn strip_set_cookie_domains_removes_only_domain_attributes_and_hop_headers_strip_lowercase() {
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "set-cookie",
+            HeaderValue::from_static(
+                "sid=abc; Path=/; Domain=scimtest.rselbach.com; HttpOnly; SameSite=Lax",
+            ),
+        );
+        headers.append(
+            "set-cookie",
+            HeaderValue::from_static("plain=1; Path=/greendale"),
+        );
+        headers.insert("transfer-encoding", HeaderValue::from_static("chunked"));
+        headers.insert("connection", HeaderValue::from_static("x-secret-hop"));
+        headers.insert("x-secret-hop", HeaderValue::from_static("greendale"));
+        headers.insert("upgrade", HeaderValue::from_static("websocket"));
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+
+        network::remove_hop_headers(&mut headers);
+        strip_set_cookie_domains(&mut headers);
+
+        for forbidden in ["transfer-encoding", "connection", "x-secret-hop", "upgrade"] {
+            assert!(headers.get(forbidden).is_none(), "{forbidden} remained");
+        }
+        assert_eq!(headers["content-type"], "application/json");
+        let cookies: Vec<_> = headers
+            .get_all("set-cookie")
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            cookies,
+            vec![
+                "sid=abc; Path=/; HttpOnly; SameSite=Lax",
+                "plain=1; Path=/greendale",
+            ]
+        );
+    }
 }

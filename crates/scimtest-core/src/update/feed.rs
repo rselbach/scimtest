@@ -122,9 +122,10 @@ fn validate_release(release: &Release) -> Result<()> {
     ensure!(release.build > 0, "invalid update build");
     ensure!(
         release.notes_url.is_empty()
-            || release
-                .notes_url
-                .starts_with("https://github.com/rselbach/scimtest/"),
+            || allowed_prefixed_https_url(
+                &release.notes_url,
+                "https://github.com/rselbach/scimtest/"
+            ),
         "invalid release notes URL"
     );
     ensure!(release.highlights.len() <= 8, "too many release highlights");
@@ -152,20 +153,64 @@ fn validate_release(release: &Release) -> Result<()> {
             parse_version(&artifact.minimum_os).is_some(),
             "invalid update minimum OS version"
         );
-        let url = url::Url::parse(&artifact.url).context("Parse update URL")?;
-        let tail = artifact
-            .url
-            .strip_prefix("https://github.com/rselbach/scimtest/releases/download/");
         ensure!(
-            url.scheme() == "https"
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && tail.is_some_and(|tail| !tail.is_empty()
-                    && !tail.split('/').any(|part| matches!(part, "." | ".."))),
+            allowed_prefixed_https_url(
+                &artifact.url,
+                "https://github.com/rselbach/scimtest/releases/download/"
+            ),
             "invalid update artifact URL"
         );
     }
     Ok(())
+}
+
+fn allowed_prefixed_https_url(raw: &str, prefix: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if url.as_str() != raw
+        || url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || raw.contains('?')
+        || raw.contains('#')
+    {
+        return false;
+    }
+    let Some(rest) = raw.strip_prefix(prefix) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    rest.split('/').all(|segment| {
+        if segment == "." || segment == ".." || !valid_percent_encoding(segment) {
+            return false;
+        }
+        let Ok(unescaped) = percent_encoding::percent_decode_str(segment).decode_utf8() else {
+            return false;
+        };
+        unescaped != "." && unescaped != ".." && !unescaped.contains(['/', '\\'])
+    })
+}
+
+fn valid_percent_encoding(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len()
+                || !bytes[index + 1].is_ascii_hexdigit()
+                || !bytes[index + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            index += 3;
+        } else {
+            index += 1;
+        }
+    }
+    true
 }

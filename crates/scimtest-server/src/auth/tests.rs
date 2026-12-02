@@ -606,6 +606,55 @@ async fn oauth_denies_non_admin_dashboard_and_reports_upstream_failures_without_
     app.stop().await;
 }
 
+#[test]
+fn allowed_dashboard_mutation_enforces_scheme_host_and_loopback_boundaries() {
+    let directory = tempfile::tempdir().unwrap();
+    let server = Server::new(Config {
+        domain: "scimtest.example.com".into(),
+        dashboard_domain: "admin.example.com".into(),
+        public_scheme: "https".into(),
+        data_path: directory.path().join("server.json"),
+        ..Config::default()
+    })
+    .unwrap();
+
+    for (host, origin, site, want) in [
+        ("admin.example.com", "https://admin.example.com", "", true),
+        ("admin.example.com", "https://evil.example", "", false),
+        ("127.0.0.1:7000", "http://127.0.0.1:7000", "", true),
+        ("127.0.0.1:7000", "http://127.0.0.1:7001", "", false),
+        ("localhost:7000", "http://localhost:7000", "", true),
+        ("admin.example.com", "", "same-origin", true),
+        ("admin.example.com", "", "", false),
+        ("admin.example.com", "", "cross-site", false),
+        ("admin.example.com", "null", "same-origin", false),
+        ("admin.example.com", "http://127.0.0.1:7000", "", false),
+        (
+            "admin.example.com",
+            "http://admin.example.com",
+            "same-site",
+            false,
+        ),
+    ] {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/enroll/replace")
+            .header("host", host);
+        if !origin.is_empty() {
+            builder = builder.header("origin", origin);
+        }
+        if !site.is_empty() {
+            builder = builder.header("sec-fetch-site", site);
+        }
+        let request = builder.body(Body::empty()).unwrap();
+        assert_eq!(
+            server.0.allowed_mutation(&request),
+            want,
+            "host={host} origin={origin} site={site}"
+        );
+    }
+}
+
 #[path = "enrollment_tests.rs"]
 mod enrollment_tests;
 

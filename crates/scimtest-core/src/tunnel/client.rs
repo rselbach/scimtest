@@ -85,6 +85,10 @@ impl From<tungstenite::Error> for End {
     }
 }
 
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_TIMEOUT: Duration = Duration::from_secs(90);
+
 impl Client {
     pub(super) fn new(
         server: Url,
@@ -178,7 +182,7 @@ impl Client {
     }
     async fn connection(&mut self) -> Result<(), End> {
         let mut socket = connect::socket(&self.server, &self.proxy).await?;
-        send(
+        send_with_timeout(
             &mut socket,
             Message {
                 kind: "register_tunnel".into(),
@@ -188,9 +192,10 @@ impl Client {
                 instance_public_key: self.identity.public_key(),
                 ..Default::default()
             },
+            HANDSHAKE_TIMEOUT,
         )
         .await?;
-        let challenge = read(&mut socket).await?;
+        let challenge = read_with_timeout(&mut socket, HANDSHAKE_TIMEOUT).await?;
         if challenge.kind != "application_challenge" {
             return Err(Failure::terminal(format!(
                 "expected application_challenge, got {:?}",
@@ -204,7 +209,7 @@ impl Client {
         let signature = self
             .identity
             .sign_challenge(&self.profile, &challenge.challenge);
-        send(
+        send_with_timeout(
             &mut socket,
             Message {
                 kind: "application_signature".into(),
@@ -212,26 +217,31 @@ impl Client {
                 enrollment_grant: self.grant.clone(),
                 ..Default::default()
             },
+            HANDSHAKE_TIMEOUT,
         )
         .await?;
         let mut pending = VecDeque::new();
         let mut pending_bytes = 0;
-        let registration = loop {
-            let message = read(&mut socket).await?;
-            if message.kind != "request" {
-                break message;
+        let registration = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+            loop {
+                let message = read(&mut socket).await?;
+                if message.kind != "request" {
+                    return Ok::<Message, Failure>(message);
+                }
+                let size = serde_json::to_vec(&message)
+                    .map_err(|error| Failure::terminal(error.to_string()))?
+                    .len();
+                if pending.len() >= 32 || size > MAX_MESSAGE - pending_bytes {
+                    return Err(Failure::terminal(
+                        "tunnel registration pending traffic exceeds limit",
+                    ));
+                }
+                pending_bytes += size;
+                pending.push_back(message);
             }
-            let size = serde_json::to_vec(&message)
-                .map_err(|error| Failure::terminal(error.to_string()))?
-                .len();
-            if pending.len() >= 32 || size > MAX_MESSAGE - pending_bytes {
-                return Err(
-                    Failure::terminal("tunnel registration pending traffic exceeds limit").into(),
-                );
-            }
-            pending_bytes += size;
-            pending.push_back(message);
-        };
+        })
+        .await
+        .map_err(|_| Failure::retry("tunnel handshake timed out"))??;
         if registration.kind == "enrollment_required" {
             let enrollment = Enrollment::parse(&self.server, registration).map_err(|error| {
                 Failure::terminal(format!("invalid enrollment request: {error}"))
@@ -256,7 +266,10 @@ impl Client {
             }))
             .map_err(|_| Failure::terminal("tunnel observer is unavailable"))?;
         let mut requests = JoinSet::new();
+        let read_deadline = tokio::time::sleep(READ_TIMEOUT);
+        tokio::pin!(read_deadline);
         loop {
+            let from_socket = pending.is_empty();
             tokio::select! {
                 message=async {
                     match pending.pop_front() {
@@ -264,6 +277,11 @@ impl Client {
                         None=>read(&mut socket).await,
                     }
                 }=> {
+                    if from_socket {
+                        read_deadline
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + READ_TIMEOUT);
+                    }
                     let message=message?;
                     match message.kind.as_str() {
                         "ping"=>send(&mut socket,Message { kind:"pong".into(),..Default::default() }).await?,
@@ -274,6 +292,9 @@ impl Client {
                         }
                         _=>{}
                     }
+                }
+                _=&mut read_deadline, if pending.is_empty()=> {
+                    return Err(Failure::retry("tunnel read timed out").into());
                 }
                 response=requests.join_next(), if !requests.is_empty()=> {
                     match response {
@@ -287,15 +308,27 @@ impl Client {
     }
 }
 async fn send(socket: &mut Socket, message: Message) -> Result<(), Failure> {
+    send_with_timeout(socket, message, WRITE_TIMEOUT).await
+}
+async fn send_with_timeout(
+    socket: &mut Socket,
+    message: Message,
+    timeout: Duration,
+) -> Result<(), Failure> {
     let json =
         serde_json::to_string(&message).map_err(|error| Failure::terminal(error.to_string()))?;
     tokio::time::timeout(
-        Duration::from_secs(10),
+        timeout,
         socket.send(tungstenite::Message::Text(json.into())),
     )
     .await
     .map_err(|_| Failure::retry("tunnel write timed out"))??;
     Ok(())
+}
+async fn read_with_timeout(socket: &mut Socket, timeout: Duration) -> Result<Message, Failure> {
+    tokio::time::timeout(timeout, read(socket))
+        .await
+        .map_err(|_| Failure::retry("tunnel read timed out"))?
 }
 async fn read(socket: &mut Socket) -> Result<Message, Failure> {
     loop {

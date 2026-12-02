@@ -100,7 +100,7 @@ async fn dashboard_controls_profiles_reservations_revocation_disconnect_and_logo
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(response.headers()["allow"], "POST");
     }
-    let required = app.pending(24, "192.0.2.10");
+    let required = app.pending(24, "127.0.0.1");
     assert_eq!(app.approve(&required).await.status(), StatusCode::OK);
     let (socket, reply) = app.dial(24, "", &required.enrollment_device_code, 24).await;
     let registration = decode(reply);
@@ -218,7 +218,7 @@ async fn profile_updates_and_dashboard_disconnect_close_live_tunnels_and_keep_re
     let mut app = Running::new(false, 5).await;
     let session = app.server.store().create_session("rselbach", true).unwrap();
     let cookie = format!("scimtest_session={}", session.id);
-    let required = app.pending(24, "192.0.2.10");
+    let required = app.pending(24, "127.0.0.1");
     assert_eq!(app.approve(&required).await.status(), StatusCode::OK);
     app.server
         .0
@@ -324,6 +324,62 @@ async fn invalid_or_expired_sessions_are_cleared_and_configuration_disables_gith
             .to_str()
             .unwrap()
             .contains("Max-Age=0")
+    );
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn public_host_root_redirects_to_the_download_page() {
+    let mut app = Running::new(false, 5).await;
+    let public = |path: &str| {
+        app.client
+            .get(format!("{}{path}", app.base))
+            .header("host", "public.greendale.test")
+            .send()
+    };
+    let page = public("/").await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
+    assert_eq!(page.headers()["cache-control"], "public, max-age=300");
+    assert_eq!(
+        page.headers()["content-security-policy"],
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    );
+    assert_eq!(page.headers()["x-frame-options"], "DENY");
+    assert!(
+        page.text()
+            .await
+            .unwrap()
+            .contains(r#"content="0; url=https://rselbach.com/scimtest/""#)
+    );
+    for path in ["/site.js", "/screenshot.webp", "/icon.png"] {
+        assert_eq!(
+            public(path).await.unwrap().status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn dashboard_tunnels_sets_no_store_and_csp() {
+    let mut app = Running::new(false, 5).await;
+    let session = app.server.store().create_session("rselbach", true).unwrap();
+    let cookie = format!("scimtest_session={}", session.id);
+    let response = app
+        .request(Method::GET, "/dashboard/tunnels")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert!(
+        response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'")
     );
     app.stop().await;
 }
