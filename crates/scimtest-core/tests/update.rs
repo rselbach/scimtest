@@ -347,3 +347,75 @@ async fn cancelling_in_flight_check_cancels_the_http_request() {
         .unwrap();
     task.abort();
 }
+
+#[tokio::test]
+async fn run_checks_immediately_without_daily_throttle() {
+    use axum::routing::get;
+    let feed = sign(
+        &serde_json::to_value(release()).unwrap(),
+        b"scimtest-update-feed-v1\n",
+    );
+    let hit = Arc::new(tokio::sync::Notify::new());
+    let hit_handler = hit.clone();
+    let (url, server_task) = server(axum::Router::new().route(
+        "/feed",
+        get(move || {
+            let feed = feed.clone();
+            let hit = hit_handler.clone();
+            async move {
+                hit.notify_one();
+                feed
+            }
+        }),
+    ))
+    .await;
+    let temporary = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temporary.path().join("updater.json"),
+        serde_json::to_vec(&json!({
+            "last_check": chrono::Utc::now().to_rfc3339(),
+            "last_version": "2.0.0",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let updater = Updater::new(Config {
+        feed_url: format!("{url}/feed"),
+        public_key: key(),
+        current: Install {
+            version: "2.0.0".into(),
+            build: 20,
+            os_version: [0; 3],
+        },
+        platform: Platform {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            kind: "deb".into(),
+        },
+        state_dir: temporary.path().into(),
+        installer: None,
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+    })
+    .unwrap();
+    let mut changes = updater.subscribe();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let runner_cancel = cancel.clone();
+    let runner = updater.clone();
+    let run_task = tokio::spawn(async move { runner.run(runner_cancel).await });
+    tokio::time::timeout(std::time::Duration::from_secs(2), hit.notified())
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        changes.wait_for(|snapshot| snapshot.status == Status::Available),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    cancel.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(2), run_task)
+        .await
+        .unwrap()
+        .unwrap();
+    server_task.abort();
+}

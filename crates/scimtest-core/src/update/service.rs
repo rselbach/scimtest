@@ -10,6 +10,8 @@ use std::{
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+const CHECK_INTERVAL: Duration = Duration::from_secs(3600);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Status {
     #[default]
@@ -164,31 +166,24 @@ impl Updater {
         {
             eprintln!("Clean earlier updates: {error}");
         }
-        let mut next = Duration::from_secs(10);
         loop {
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                _ = tokio::time::sleep(next) => {}
+            if cancel.is_cancelled() {
+                break;
             }
-            let due = self.state().map(|state| {
-                state.preferences.last_check.is_none_or(|checked| {
-                    chrono::Utc::now()
-                        .signed_duration_since(checked)
-                        .num_hours()
-                        >= 24
-                })
-            });
-            match due {
-                Ok(true) => {
-                    tokio::select! {
-                        _ = cancel.cancelled() => break,
-                        result = self.check() => if let Err(error) = result { eprintln!("Check updates: {error:#}"); },
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                result = self.check() => {
+                    if let Err(error) = result {
+                        eprintln!("Check updates: {error:#}");
                     }
                 }
-                Ok(false) => {}
-                Err(error) => eprintln!("Read update schedule: {error}"),
             }
-            next = Duration::from_secs(3600);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(CHECK_INTERVAL) => {}
+            }
         }
     }
 
