@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result, ensure};
-use rune::{El, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Placement, Popover};
+use rune::{Color, El, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Placement, Popover};
 use scimtest_core::{
     Store,
     update::{self, Config, Snapshot, Status, Updater},
@@ -127,6 +127,10 @@ impl Controller {
         self.updater.is_some()
     }
 
+    pub(crate) fn set_preview_snapshot(&mut self, snapshot: Snapshot) {
+        self.snapshot = snapshot;
+    }
+
     pub fn show_pill(&self) -> bool {
         matches!(
             self.snapshot.status,
@@ -145,8 +149,8 @@ impl Controller {
         }
     }
 
-    /// Topbar update pill + anchored release-notes popover (`update_control.html`).
-    pub fn control(
+    /// Pinned sidebar card + release-notes popover for the main workspace.
+    pub fn sidebar_card(
         &self,
         open: bool,
         busy: bool,
@@ -158,17 +162,292 @@ impl Controller {
         let p = ui.p;
         let k = &ui.k;
         let snapshot = &self.snapshot;
-        let (pill_label, pill_bg, pill_fg) = match snapshot.status {
-            Status::Ready => ("Update ready", p.selected, p.accent),
-            Status::Available => ("Update available", p.selected, p.accent),
-            Status::Failed => ("Update failed", p.warn_soft, p.warn),
-            Status::Restarting => ("Restarting…", p.selected, p.accent),
-            Status::Idle => ("Check for updates", p.fill_subtle, p.muted),
-        };
-        let pill = row()
+        let ver = short_version(&snapshot.version);
+        let accent_border = p.accent.alpha(if ui.dark { 0.45 } else { 0.35 });
+
+        let (title, title_fg, subtitle, sub_fg, card_bg, card_border, icon_bg, icon_fg) =
+            match snapshot.status {
+                Status::Ready => {
+                    let title = if ver.is_empty() {
+                        "Update ready".into()
+                    } else {
+                        format!("{ver} ready")
+                    };
+                    let (subtitle, sub_fg) = if sync_running {
+                        ("Finish SCIM sync first".into(), p.warn)
+                    } else {
+                        ("Release notes".into(), p.muted)
+                    };
+                    (
+                        title,
+                        p.strong,
+                        subtitle,
+                        sub_fg,
+                        p.card,
+                        accent_border,
+                        p.selected,
+                        p.accent,
+                    )
+                }
+                Status::Available => {
+                    let title = if ver.is_empty() {
+                        "Update available".into()
+                    } else {
+                        format!("{ver} available")
+                    };
+                    (
+                        title,
+                        p.strong,
+                        "View release notes".into(),
+                        p.muted,
+                        p.card,
+                        accent_border,
+                        p.selected,
+                        p.accent,
+                    )
+                }
+                Status::Failed => {
+                    let subtitle = if ver.is_empty() {
+                        "See details".into()
+                    } else {
+                        format!("{ver} · See details")
+                    };
+                    (
+                        "Update failed".into(),
+                        p.warn,
+                        subtitle,
+                        p.muted,
+                        p.warn_soft,
+                        p.warn_border,
+                        p.warn.alpha(0.18),
+                        p.warn,
+                    )
+                }
+                Status::Restarting => {
+                    let subtitle = if ver.is_empty() {
+                        "Applying update".into()
+                    } else {
+                        format!("Updating to {ver}")
+                    };
+                    (
+                        "Restarting…".into(),
+                        p.strong,
+                        subtitle,
+                        p.muted,
+                        p.card,
+                        accent_border,
+                        p.selected,
+                        p.accent,
+                    )
+                }
+                Status::Idle => (
+                    "Check for updates".into(),
+                    p.strong,
+                    "Up to date".into(),
+                    p.muted,
+                    p.card,
+                    p.line,
+                    p.fill_subtle,
+                    p.muted,
+                ),
+            };
+
+        let header_trigger = row()
             .key("desktop-update")
             .role("button")
-            .label(pill_label)
+            .label(format!("{title}. {subtitle}"))
+            .focusable(true)
+            .expanded(open)
+            .w_full()
+            .px(4.0)
+            .py(3.0)
+            .gap(8.0)
+            .center_y()
+            .radius(6.0)
+            .hover(p.fill_subtle)
+            .cursor(rune::Cursor::Pointer)
+            .child(
+                el().size(24.0, 24.0)
+                    .radius(6.0)
+                    .center()
+                    .fill(icon_bg)
+                    .a11y_hidden()
+                    .child(icon(&icons::UPDATE_ARROW, 14.0).color(icon_fg)),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        text(title)
+                            .font(ui.font(12.5, SEMIBOLD))
+                            .color(title_fg)
+                            .truncate()
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        text(subtitle)
+                            .font(ui.font(11.5, 400.0))
+                            .color(sub_fg)
+                            .truncate()
+                            .a11y_hidden(),
+                    ),
+            )
+            .child(
+                icon(&icons::CHEVRON_RIGHT, 12.0)
+                    .color(p.muted)
+                    .a11y_hidden(),
+            )
+            .on_press(|s: &mut Workspace| {
+                s.update_popover_open = !s.update_popover_open;
+                s.open_menu = None;
+            });
+
+        let header = self.popover(
+            header_trigger,
+            Placement::RightEnd,
+            22.0,
+            open,
+            busy,
+            sync_running,
+            app_icon,
+            ui,
+            layer,
+        );
+
+        let cta = match snapshot.status {
+            Status::Ready => Some(
+                Button::new("Restart to Update")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .disabled(busy || self.busy || sync_running)
+                    .on_press(|s: &mut Workspace| {
+                        s.update_popover_open = false;
+                        s.update_action();
+                    })
+                    .build(k)
+                    .key("sidebar-update-restart")
+                    .w_full(),
+            ),
+            Status::Available if !snapshot.download_url.is_empty() => {
+                let url = snapshot.download_url.clone();
+                Some(
+                    Button::new("Download")
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Regular)
+                        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                            s.update_popover_open = false;
+                            if let Err(error) = tx.open_url(&url) {
+                                eprintln!("Open update download: {error}");
+                            }
+                        })
+                        .build(k)
+                        .key("sidebar-update-download")
+                        .w_full(),
+                )
+            }
+            Status::Failed => Some(
+                Button::new("Try Again")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Regular)
+                    .disabled(busy || self.busy)
+                    .on_press(|s: &mut Workspace| {
+                        s.update_popover_open = false;
+                        s.update_action();
+                    })
+                    .build(k)
+                    .key("sidebar-update-retry")
+                    .w_full(),
+            ),
+            Status::Available | Status::Restarting | Status::Idle => None,
+        };
+
+        let mut card = col()
+            .key("sidebar-update-card")
+            .role("region")
+            .label("Software update")
+            .w_full()
+            .padding(10.0)
+            .gap(8.0)
+            .radius(10.0)
+            .continuous_corners()
+            .border(1.0, card_border)
+            .fill(card_bg)
+            .shadow(
+                1.0,
+                4.0,
+                Color::BLACK.alpha(if ui.dark { 0.28 } else { 0.07 }),
+            )
+            .child(header);
+        if let Some(button) = cta {
+            card = card.child(button);
+        }
+        card
+    }
+
+    /// Topbar update pill + anchored release-notes popover for the account screen.
+    pub fn topbar_control(
+        &self,
+        open: bool,
+        busy: bool,
+        sync_running: bool,
+        app_icon: Option<&rune::Image>,
+        ui: &Ui,
+        layer: &mut Vec<El>,
+    ) -> El {
+        let p = ui.p;
+        let snapshot = &self.snapshot;
+        let ver = short_version(&snapshot.version);
+        let (pill_label, pill_bg, pill_fg, pill_hover, pill_border) = match snapshot.status {
+            Status::Ready => (
+                if ver.is_empty() {
+                    "Update ready".into()
+                } else {
+                    format!("{ver} ready")
+                },
+                p.accent,
+                Color::WHITE,
+                p.accent_strong,
+                None,
+            ),
+            Status::Available => (
+                if ver.is_empty() {
+                    "Update available".into()
+                } else {
+                    format!("{ver} available")
+                },
+                p.selected,
+                p.accent,
+                p.fill_subtle,
+                Some(p.accent.alpha(0.45)),
+            ),
+            Status::Failed => (
+                "Update failed".into(),
+                p.warn_soft,
+                p.warn,
+                p.warn.alpha(0.22),
+                Some(p.warn_border),
+            ),
+            Status::Restarting => (
+                "Restarting…".into(),
+                p.selected,
+                p.accent,
+                p.fill_subtle,
+                None,
+            ),
+            Status::Idle => (
+                "Check for updates".into(),
+                p.fill_subtle,
+                p.muted,
+                p.fill_subtle,
+                None,
+            ),
+        };
+        let mut pill = row()
+            .key("desktop-update")
+            .role("button")
+            .label(pill_label.clone())
             .focusable(true)
             .expanded(open)
             .h(26.0)
@@ -178,7 +457,7 @@ impl Controller {
             .center_y()
             .radius(13.0)
             .fill(pill_bg)
-            .hover(p.fill_subtle)
+            .hover(pill_hover)
             .cursor(rune::Cursor::Pointer)
             .child(icon(&icons::UPDATE_ARROW, 15.0).color(pill_fg))
             .child(
@@ -191,6 +470,39 @@ impl Controller {
                 s.update_popover_open = !s.update_popover_open;
                 s.open_menu = None;
             });
+        if let Some(border) = pill_border {
+            pill = pill.border(1.0, border);
+        }
+
+        self.popover(
+            pill,
+            Placement::BottomEnd,
+            8.0,
+            open,
+            busy,
+            sync_running,
+            app_icon,
+            ui,
+            layer,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn popover(
+        &self,
+        trigger: El,
+        placement: Placement,
+        gutter: f32,
+        open: bool,
+        busy: bool,
+        sync_running: bool,
+        app_icon: Option<&rune::Image>,
+        ui: &Ui,
+        layer: &mut Vec<El>,
+    ) -> El {
+        let p = ui.p;
+        let k = &ui.k;
+        let snapshot = &self.snapshot;
 
         let title = match snapshot.status {
             Status::Ready => format!("scimtest {} is ready", snapshot.version),
@@ -380,11 +692,11 @@ impl Controller {
         }
 
         Popover::new("update-popover")
-            .trigger(pill)
+            .trigger(trigger)
             .open(open)
-            .placement(Placement::BottomEnd)
+            .placement(placement)
             .padding(14.0)
-            .gutter(8.0)
+            .gutter(gutter)
             .label("Software update")
             .on_close(|s: &mut Workspace| s.update_popover_open = false)
             .child(body)
@@ -392,8 +704,17 @@ impl Controller {
     }
 }
 
+fn short_version(version: &str) -> String {
+    let trimmed = version.trim().trim_start_matches('v');
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("v{trimmed}")
+    }
+}
+
 impl Workspace {
-    /// Follows the updater's state so the toolbar and menu reflect it.
+    /// Follows the updater's state so the sidebar and menu reflect it.
     pub(crate) fn watch_updates(&self) {
         let Some(updater) = &self.updates.updater else {
             return;
@@ -454,7 +775,7 @@ impl Workspace {
                     Ok(()) => match snapshot.status {
                         Status::Ready => (
                             format!("scimtest {} is ready", snapshot.version),
-                            "Choose Restart to Update in the scimtest menu or toolbar to finish updating.".into(),
+                            "Choose Restart to Update in the sidebar or Help menu to finish updating.".into(),
                         ),
                         Status::Available => (
                             format!("scimtest {} is available", snapshot.version),

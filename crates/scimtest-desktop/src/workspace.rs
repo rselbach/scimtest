@@ -1120,6 +1120,33 @@ impl Tab {
 /// A named state for Rune's headless `--snap --scene` runs.
 type Scene = (&'static str, fn(&mut Workspace));
 
+fn preview_update_snapshot(
+    status: scimtest_core::update::Status,
+) -> scimtest_core::update::Snapshot {
+    use scimtest_core::update::{Snapshot, Status};
+    Snapshot {
+        status,
+        current_version: "4.0.1".into(),
+        version: "4.1.0".into(),
+        notes_url: "https://github.com/rselbach/scimtest/releases/tag/v4.1.0".into(),
+        highlights: vec![
+            "Sidebar update indicator with release-notes preview.".into(),
+            "Faster Greendale directory filtering and SCIM trace inspection.".into(),
+        ],
+        download_url: if matches!(status, Status::Available | Status::Failed) {
+            "https://github.com/rselbach/scimtest/releases/download/v4.1.0/scimtest-4.1.0.deb"
+                .into()
+        } else {
+            String::new()
+        },
+        failure: if status == Status::Failed {
+            "The update download could not be verified or did not finish. scimtest will try again at the next check.".into()
+        } else {
+            String::new()
+        },
+    }
+}
+
 pub const SCENES: &[Scene] = &[
     ("users", |s| s.show_tab(Tab::Users)),
     ("groups", |s| s.show_tab(Tab::Groups)),
@@ -1221,4 +1248,31 @@ pub const SCENES: &[Scene] = &[
     }),
     ("tools", |s| s.open_tools()),
     ("idp", |s| s.open_idp()),
+    ("update-ready", |s| {
+        s.updates.set_preview_snapshot(preview_update_snapshot(
+            scimtest_core::update::Status::Ready,
+        ));
+    }),
+    ("update-ready-popover", |s| {
+        s.updates.set_preview_snapshot(preview_update_snapshot(
+            scimtest_core::update::Status::Ready,
+        ));
+        s.update_popover_open = true;
+    }),
+    ("update-available", |s| {
+        s.updates.set_preview_snapshot(preview_update_snapshot(
+            scimtest_core::update::Status::Available,
+        ));
+    }),
+    ("update-failed", |s| {
+        s.updates.set_preview_snapshot(preview_update_snapshot(
+            scimtest_core::update::Status::Failed,
+        ));
+    }),
+    ("account-update-ready", |s| {
+        s.account_open = true;
+        s.updates.set_preview_snapshot(preview_update_snapshot(
+            scimtest_core::update::Status::Ready,
+        ));
+    }),
 ];

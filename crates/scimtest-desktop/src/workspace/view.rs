@@ -710,7 +710,7 @@ impl Workspace {
         }
     }
 
-    fn sidebar(&self, ui: &Ui) -> El {
+    fn sidebar(&self, ui: &Ui, layer: &mut Vec<El>) -> El {
         let p = ui.p;
         let active_panel = self.active_panel();
         let settings_open = active_panel == Some(WorkspacePanel::EnvironmentSetup);
@@ -723,14 +723,14 @@ impl Workspace {
             );
         let mut sidebar = col()
             .key("sidebar")
-            .role("tablist")
-            .label("Pages")
             .w(SIDEBAR_WIDTH)
             .h_full()
             .min_h(0.0)
             .fill(p.sidebar)
             .child(
                 col()
+                    .role("tablist")
+                    .label("Pages")
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
@@ -749,7 +749,23 @@ impl Workspace {
                     ))
                     .scroll_bar(&ui.k),
             );
-        sidebar = sidebar.role("tablist");
+        if self.updates.show_pill() {
+            sidebar = sidebar
+                .child(rule(p))
+                .child(
+                    col()
+                        .w_full()
+                        .padding(10.0)
+                        .child(self.updates.sidebar_card(
+                            self.update_popover_open,
+                            self.busy,
+                            self.scim_running(),
+                            self.app_icon.as_ref(),
+                            ui,
+                            layer,
+                        )),
+                );
+        }
         sidebar
     }
 
@@ -965,16 +981,6 @@ impl Workspace {
                 )
                 .label(format!("Active environment: {selected_name}")),
             );
-        if self.updates.show_pill() {
-            toolbar = toolbar.child(self.updates.control(
-                self.update_popover_open,
-                self.busy,
-                self.scim_running(),
-                self.app_icon.as_ref(),
-                ui,
-                layer,
-            ));
-        }
         if signed_in {
             let login_label = format!("Signed in as @{}", self.tunnel_snapshot.github_login);
             toolbar = toolbar
@@ -1780,7 +1786,7 @@ pub fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
-                    .child(s.sidebar(&ui))
+                    .child(s.sidebar(&ui, &mut layer))
                     .child(vertical_rule(p))
                     .child(page),
             )

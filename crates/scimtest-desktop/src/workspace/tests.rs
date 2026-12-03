@@ -7,6 +7,7 @@ mod saml;
 mod scim;
 mod tools;
 mod traffic;
+mod updates;
 
 use std::{sync::mpsc, time::Duration};
 

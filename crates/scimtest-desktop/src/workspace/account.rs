@@ -96,7 +96,7 @@ impl Workspace {
             .child(font_text("scimtest", 13.5, SEMIBOLD, p.topbar_fg, ui))
             .child(el().grow(1.0));
         if self.updates.show_pill() {
-            topbar = topbar.child(self.updates.control(
+            topbar = topbar.child(self.updates.topbar_control(
                 self.update_popover_open,
                 self.busy,
                 self.scim_running(),
