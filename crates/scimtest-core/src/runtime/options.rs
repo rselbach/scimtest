@@ -87,6 +87,22 @@ pub(super) fn parse_port(value: &str) -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_metadata_is_valid_and_documents_every_flag() {
+        let command = Options::command();
+        command.clone().debug_assert();
+        for arg in command.get_arguments() {
+            assert!(
+                arg.get_help()
+                    .is_some_and(|help| !help.to_string().trim().is_empty()),
+                "CLI argument {:?} must document non-empty help text",
+                arg.get_id()
+            );
+        }
+    }
+
     #[test]
     fn cli_accepts_go_flags_subcommands_and_boolean_forms() {
         let parsed = Options::try_parse_from(arguments(

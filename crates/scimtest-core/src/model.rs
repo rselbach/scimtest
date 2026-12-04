@@ -110,6 +110,23 @@ pub struct UserPatch {
     pub attributes: Option<BTreeMap<String, String>>,
 }
 
+impl UserPatch {
+    pub const FIELDS: &[&str] = &[
+        "given_name",
+        "family_name",
+        "email",
+        "username",
+        "active",
+        "employee_number",
+        "cost_center",
+        "organization",
+        "division",
+        "department",
+        "manager_id",
+        "attributes",
+    ];
+}
+
 impl UserInput {
     pub fn apply(&mut self, patch: UserPatch) {
         macro_rules! apply {
@@ -161,6 +178,10 @@ pub struct GroupInput {
 pub struct GroupPatch {
     pub display_name: Option<String>,
     pub member_ids: Option<Vec<String>>,
+}
+
+impl GroupPatch {
+    pub const FIELDS: &[&str] = &["display_name", "member_ids"];
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

@@ -1,3 +1,0 @@
-interface:
-  display_name: "scimtest"
-  short_description: "Operate local OIDC, SAML, and SCIM test environments"

@@ -4,7 +4,7 @@ use axum::{body::Bytes, http::HeaderMap};
 
 #[derive(Default, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
-struct Input {
+pub(super) struct Input {
     user_id: String,
     login_identifier: String,
     response_type: String,
@@ -17,6 +17,22 @@ struct Input {
     code_challenge_method: String,
     acr_values: String,
     authn_strength: String,
+}
+impl Input {
+    pub(super) const FIELDS: &[&str] = &[
+        "user_id",
+        "login_identifier",
+        "response_type",
+        "client_id",
+        "redirect_uri",
+        "state",
+        "scope",
+        "nonce",
+        "code_challenge",
+        "code_challenge_method",
+        "acr_values",
+        "authn_strength",
+    ];
 }
 pub(super) async fn authorize(
     State(state): State<ApiState>,

@@ -536,3 +536,399 @@ async fn recording_settings_and_directory_tools_follow_the_api_contract() {
                 == "/api/v1/environments/{environment_id}/signing-keys/rotate")
     );
 }
+
+#[tokio::test]
+async fn catalog_routes_fields_and_enums_match_runtime_contract() {
+    use scimtest_core::{configuration, oidc, signing};
+    use std::collections::HashSet;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let store = Store::open(&temporary.path().join("state.db")).unwrap();
+    let app = api::router(store, TOKEN.into(), HOST.into());
+
+    let (status, catalog) = request(&app, "GET", "/api/v1", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(catalog["version"], "v1");
+
+    let routes = catalog["routes"].as_array().unwrap();
+    let mut seen = HashSet::new();
+    for route in routes {
+        let method = route["method"].as_str().unwrap();
+        let path = route["path"].as_str().unwrap();
+        assert!(
+            seen.insert((method.to_owned(), path.to_owned())),
+            "{method} {path}"
+        );
+    }
+
+    let find_route = |method: &str, path: &str| {
+        routes
+            .iter()
+            .find(|route| route["method"] == method && route["path"] == path)
+            .unwrap_or_else(|| panic!("missing route {method} {path}"))
+    };
+    assert_eq!(
+        find_route("GET", "/api/v1/environments/{environment_id}/sync/status")["query"],
+        json!(["after"])
+    );
+    assert_eq!(
+        find_route(
+            "DELETE",
+            "/api/v1/environments/{environment_id}/oidc/tokens"
+        )["query"],
+        json!(["user_id"])
+    );
+    assert_eq!(
+        find_route("DELETE", "/api/v1/environments/{environment_id}/sessions")["query"],
+        json!(["session_id"])
+    );
+
+    assert_eq!(
+        find_route("PATCH", "/api/v1/config")["fields"],
+        json!(configuration::GlobalConfigPatch::FIELDS)
+    );
+    assert_eq!(
+        find_route(
+            "PATCH",
+            "/api/v1/environments/{environment_id}/users/{user_id}"
+        )["fields"],
+        json!(UserPatch::FIELDS)
+    );
+    assert_eq!(
+        find_route(
+            "PATCH",
+            "/api/v1/environments/{environment_id}/groups/{group_id}"
+        )["fields"],
+        json!(GroupPatch::FIELDS)
+    );
+    assert_eq!(
+        find_route("PUT", "/api/v1/environments/{environment_id}/faults")["fields"],
+        json!(oidc::Faults::FIELDS)
+    );
+    assert_eq!(
+        find_route(
+            "POST",
+            "/api/v1/environments/{environment_id}/oidc/playground"
+        )["fields"],
+        json!(oidc::PlaygroundInput::FIELDS)
+    );
+    assert_eq!(
+        find_route(
+            "POST",
+            "/api/v1/environments/{environment_id}/lifecycle/joiner"
+        )["fields"],
+        json!(oidc::JoinerInput::FIELDS)
+    );
+    assert_eq!(
+        find_route(
+            "POST",
+            "/api/v1/environments/{environment_id}/lifecycle/mover"
+        )["fields"],
+        json!(oidc::MoverInput::FIELDS)
+    );
+    assert_eq!(
+        find_route("POST", "/api/v1/environments/{environment_id}/restore")["fields"],
+        json!(scimtest_core::backup::StateBackup::FIELDS)
+    );
+
+    let enums = catalog["enums"].as_object().unwrap();
+    assert_eq!(enums["persona"], json!(configuration::PERSONAS));
+    assert_eq!(enums["chooser_mode"], json!(configuration::CHOOSER_MODES));
+    assert_eq!(
+        enums["saml_name_id_field"],
+        json!(configuration::SAML_NAME_ID_FIELDS)
+    );
+    assert_eq!(
+        enums["saml_signing_mode"],
+        json!(configuration::SAML_SIGNING_MODES)
+    );
+    assert_eq!(
+        enums["saml_encryption_algorithm"],
+        json!(configuration::SAML_ENCRYPTION_ALGORITHMS)
+    );
+    assert_eq!(
+        enums["certificate_validity"],
+        json!(signing::CertificateValidity::ALL)
+    );
+    assert_eq!(enums["authn_strength"], json!(oidc::AUTHN_STRENGTHS));
+    assert_eq!(enums["saml_logout_binding"], json!(["redirect", "post"]));
+    assert_eq!(enums["saml_status"], json!(oidc::SAML_STATUS_FAULTS));
+    assert_eq!(enums["tamper"], json!(oidc::TAMPER_FAULTS));
+
+    let (_, env) = request(
+        &app,
+        "POST",
+        "/api/v1/environments",
+        json!({
+            "name": "Greendale Contract",
+            "oidc_enabled": true,
+            "oidc_redirect_uris": ["http://127.0.0.1:9999/callback"],
+            "saml_enabled": true,
+            "saml_entity_id": "urn:greendale:sp",
+            "saml_acs_url": "https://greendale.example/acs"
+        }),
+    )
+    .await;
+    let env_path = format!("/api/v1/environments/{}", env["id"].as_str().unwrap());
+
+    for persona in enums["persona"].as_array().unwrap() {
+        let (status, _) = request(&app, "PATCH", &env_path, json!({"persona": persona})).await;
+        assert_eq!(status, StatusCode::OK, "persona {persona}");
+    }
+    let (status, _) = request(&app, "PATCH", &env_path, json!({"persona": "city-college"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    for mode in enums["saml_signing_mode"].as_array().unwrap() {
+        let (status, _) =
+            request(&app, "PATCH", &env_path, json!({"saml_signing_mode": mode})).await;
+        assert_eq!(status, StatusCode::OK, "saml_signing_mode {mode}");
+    }
+    let (status, _) = request(
+        &app,
+        "PATCH",
+        &env_path,
+        json!({"saml_signing_mode": "invalid"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    for alg in enums["saml_encryption_algorithm"].as_array().unwrap() {
+        let (status, _) = request(
+            &app,
+            "PATCH",
+            &env_path,
+            json!({"saml_encryption_algorithm": alg}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "saml_encryption_algorithm {alg}");
+    }
+    let (status, _) = request(
+        &app,
+        "PATCH",
+        &env_path,
+        json!({"saml_encryption_algorithm": "des"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    for validity in enums["certificate_validity"].as_array().unwrap() {
+        let (status, _) = request(
+            &app,
+            "POST",
+            &format!("{env_path}/signing-keys/rotate"),
+            json!({"certificate_validity": validity}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "certificate_validity {validity}");
+    }
+    let (status, _) = request(
+        &app,
+        "POST",
+        &format!("{env_path}/signing-keys/rotate"),
+        json!({"certificate_validity": "bogus"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    for saml_status in enums["saml_status"].as_array().unwrap() {
+        let (status, _) = request(
+            &app,
+            "PUT",
+            &format!("{env_path}/faults"),
+            json!({"saml_status": saml_status}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "saml_status {saml_status}");
+    }
+    for tamper in enums["tamper"].as_array().unwrap() {
+        let (status, _) = request(
+            &app,
+            "PUT",
+            &format!("{env_path}/faults"),
+            json!({"tamper": [tamper]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "tamper {tamper}");
+    }
+    let (status, err) = request(
+        &app,
+        "PUT",
+        &format!("{env_path}/faults"),
+        json!({"tamper": ["not_a_real_tamper"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        err["error"].as_str().unwrap().contains("wrong_audience"),
+        "expected helpful tamper values in error: {err}"
+    );
+    let (status, _) = request(&app, "DELETE", &format!("{env_path}/faults"), json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    for (method, path) in [
+        ("POST", "/api/v1/environments".to_owned()),
+        ("PATCH", env_path.clone()),
+        ("POST", format!("{env_path}/users")),
+        ("POST", format!("{env_path}/groups")),
+        ("PUT", format!("{env_path}/faults")),
+        ("POST", format!("{env_path}/oidc/playground")),
+        ("POST", format!("{env_path}/signing-keys/rotate")),
+    ] {
+        let (status, err) = request(&app, method, &path, json!({"nonexistent_field": 1})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn local_automation_workflow_matches_live_runtime() {
+    let temporary = tempfile::tempdir().unwrap();
+    let store = Store::open(&temporary.path().join("state.db")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let host = addr.to_string();
+    let base = format!("http://{host}");
+    let app = api::router(store, TOKEN.into(), host);
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let catalog: Value = client
+        .get(format!("{base}/api/v1"))
+        .header("X-Scimtest-Instance-Token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(catalog["version"], "v1");
+
+    let env: Value = client
+        .post(format!("{base}/api/v1/environments"))
+        .header("X-Scimtest-Instance-Token", TOKEN)
+        .json(&json!({
+            "name": "Greendale Agent",
+            "slug": "greendale-agent",
+            "oidc_enabled": true,
+            "oidc_client_id": "greendale-client",
+            "oidc_redirect_uris": ["http://127.0.0.1:9999/callback"]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let env_id = env["id"].as_str().unwrap();
+
+    let user: Value = client
+        .post(format!("{base}/api/v1/environments/{env_id}/users"))
+        .header("X-Scimtest-Instance-Token", TOKEN)
+        .json(&json!({
+            "given_name": "Troy",
+            "family_name": "Barnes",
+            "email": "troy@greendale.edu"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let user_id = user["id"].as_str().unwrap();
+
+    let connection: Value = client
+        .get(format!("{base}/api/v1/environments/{env_id}/connection"))
+        .header("X-Scimtest-Instance-Token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let oidc = &connection["oidc"];
+
+    let auth: Value = client
+        .post(format!(
+            "{base}/api/v1/environments/{env_id}/oidc/authorize"
+        ))
+        .header("X-Scimtest-Instance-Token", TOKEN)
+        .json(&json!({
+            "user_id": user_id,
+            "response_type": "code",
+            "client_id": oidc["client_id"],
+            "redirect_uri": "http://127.0.0.1:9999/callback",
+            "scope": "openid profile email",
+            "state": "greendale-test",
+            "nonce": "study-group"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let tokens: Value = client
+        .post(oidc["token_url"].as_str().unwrap())
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", auth["code"].as_str().unwrap()),
+            ("redirect_uri", "http://127.0.0.1:9999/callback"),
+            ("client_id", oidc["client_id"].as_str().unwrap()),
+            ("client_secret", oidc["client_secret"].as_str().unwrap()),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let userinfo: Value = client
+        .get(oidc["userinfo_url"].as_str().unwrap())
+        .bearer_auth(tokens["access_token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(userinfo["email"], "troy@greendale.edu");
+
+    let playground: Value = client
+        .post(format!(
+            "{base}/api/v1/environments/{env_id}/oidc/playground"
+        ))
+        .header("X-Scimtest-Instance-Token", TOKEN)
+        .json(&json!({"user_id": user_id}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(playground["authorize_status"], 302);
+    assert_eq!(playground["token_status"], 200);
+    assert_eq!(playground["userinfo_status"], 200);
+    assert_eq!(playground["id_token_claims"]["email"], "troy@greendale.edu");
+
+    let flows: Value = client
+        .get(format!("{base}/api/v1/environments/{env_id}/flows"))
+        .header("X-Scimtest-Instance-Token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!flows.as_array().unwrap().is_empty());
+
+    server.abort();
+}

@@ -421,13 +421,13 @@ impl EnvironmentSettings {
             "list"
         }
         .into();
-        self.persona = match self.persona.trim() {
-            "entra" => "entra",
-            "okta" => "okta",
-            "google" => "google",
-            _ => "generic",
-        }
-        .into();
+        let trimmed_persona = self.persona.trim();
+        self.persona = PERSONAS
+            .iter()
+            .copied()
+            .find(|persona| *persona == trimmed_persona)
+            .unwrap_or("generic")
+            .into();
         self.oidc_redirect_uris = self
             .oidc_redirect_uris
             .iter()
@@ -509,19 +509,29 @@ impl EnvironmentSettings {
                 &self.saml_encryption_certificate_pem,
             )?;
         }
-        if !["generic", "entra", "okta", "google"].contains(&self.persona.as_str()) {
+        if !CHOOSER_MODES.contains(&self.chooser_mode.as_str()) {
+            return Err(Error::Validation(format!(
+                "chooser_mode must be {}",
+                CHOOSER_MODES.join(" or ")
+            )));
+        }
+        if !SAML_NAME_ID_FIELDS.contains(&self.saml_name_id_field.as_str()) {
+            return Err(Error::Validation(format!(
+                "saml_name_id_field must be one of {}",
+                SAML_NAME_ID_FIELDS.join(", ")
+            )));
+        }
+        if !PERSONAS.contains(&self.persona.as_str()) {
             return Err(Error::Validation(
                 "persona must be generic, entra, okta, or google".into(),
             ));
         }
-        if !["assertion", "response", "both"]
-            .contains(&defaulted(&self.saml_signing_mode, "assertion").as_str())
-        {
+        if !SAML_SIGNING_MODES.contains(&defaulted(&self.saml_signing_mode, "assertion").as_str()) {
             return Err(Error::Validation(
                 "SAML signing mode must be assertion, response, or both".into(),
             ));
         }
-        if !["aes128-gcm", "aes192-gcm", "aes256-gcm"]
+        if !SAML_ENCRYPTION_ALGORITHMS
             .contains(&defaulted(&self.saml_encryption_algorithm, "aes256-gcm").as_str())
         {
             return Err(Error::Validation(
@@ -639,6 +649,12 @@ pub fn validate_http_url(label: &str, value: &str, required: bool) -> Result<(),
     Ok(())
 }
 
+pub const PERSONAS: &[&str] = &["generic", "entra", "okta", "google"];
+pub const CHOOSER_MODES: &[&str] = &["list", "identifier"];
+pub const SAML_NAME_ID_FIELDS: &[&str] = &["email", "username", "firstName", "lastName"];
+pub const SAML_SIGNING_MODES: &[&str] = &["assertion", "response", "both"];
+pub const SAML_ENCRYPTION_ALGORITHMS: &[&str] = &["aes128-gcm", "aes192-gcm", "aes256-gcm"];
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GlobalConfig {
@@ -657,6 +673,16 @@ pub struct GlobalConfigPatch {
     pub debug: Option<bool>,
     pub record_traffic: Option<bool>,
     pub record_secrets: Option<bool>,
+}
+
+impl GlobalConfigPatch {
+    pub const FIELDS: &[&str] = &[
+        "idp_base_url",
+        "trust_forwarded_headers",
+        "debug",
+        "record_traffic",
+        "record_secrets",
+    ];
 }
 
 impl crate::Store {

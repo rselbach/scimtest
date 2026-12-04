@@ -82,6 +82,18 @@ pub struct StateBackup {
     pub group_sync: BTreeMap<String, BTreeMap<String, ResourceSyncState>>,
 }
 
+impl StateBackup {
+    pub const FIELDS: &[&str] = &[
+        "version",
+        "exported_at",
+        "state",
+        "user_operations",
+        "group_operations",
+        "user_sync",
+        "group_sync",
+    ];
+}
+
 impl Store {
     pub fn write_backup(&self, environment: &str, path: &Path) -> Result<(), Error> {
         let data = serde_json::to_vec_pretty(&self.backup(environment)?)?;

@@ -12,9 +12,12 @@ pub(super) async fn snapshot(State(state): State<ApiState>) -> Result<Json<Snaps
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Input {
+pub(super) struct Input {
     record: Option<bool>,
     record_secrets: Option<bool>,
+}
+impl Input {
+    pub(super) const FIELDS: &[&str] = &["record", "record_secrets"];
 }
 pub(super) async fn settings(
     State(state): State<ApiState>,

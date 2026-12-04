@@ -49,7 +49,25 @@ use crate::{
     backup::StateBackup,
     configuration::{GlobalConfig, GlobalConfigPatch, SettingsPatch},
     model::*,
+    oidc::{Faults, JoinerInput, MoverInput, PlaygroundInput},
 };
+
+pub const PUBLIC_TUNNEL_ROUTES: &[(&[&str], &str)] = &[
+    (&["GET"], "/oidc/{slug}/.well-known/openid-configuration"),
+    (&["GET"], "/.well-known/openid-configuration/oidc/{slug}"),
+    (&["GET"], "/oidc/{slug}/jwks"),
+    (&["GET", "POST"], "/oidc/{slug}/authorize"),
+    (&["POST"], "/oidc/{slug}/token"),
+    (&["GET", "POST"], "/oidc/{slug}/userinfo"),
+    (&["POST"], "/oidc/{slug}/users/{oid}/getMemberObjects"),
+    (&["POST"], "/oidc/{slug}/introspect"),
+    (&["POST"], "/oidc/{slug}/revoke"),
+    (&["GET", "POST"], "/oidc/{slug}/logout"),
+    (&["GET"], "/saml/{slug}/metadata"),
+    (&["GET"], "/saml/{slug}/certificate.pem"),
+    (&["GET", "POST"], "/saml/{slug}/sso"),
+    (&["GET", "POST"], "/saml/{slug}/slo"),
+];
 
 #[derive(Clone)]
 struct ApiState {
@@ -93,7 +111,7 @@ pub fn public_router(
 }
 
 macro_rules! api_routes {
-    ($($method:ident $path:literal, $fields:expr => $handler:ident, $mutates:literal;)+) => {
+    ($($method:ident $path:literal, $fields:expr $(, query $query:expr)? => $handler:ident, $mutates:literal;)+) => {
         pub fn router(store: Store, token: String, host: String) -> Router {
             let identity = crate::oidc::Identity::new(store.clone());
             router_with_identity(store, token, host, identity)
@@ -137,6 +155,10 @@ macro_rules! api_routes {
             $(let fields: Vec<&str> = $fields;
               let mut route = json!({"method": stringify!($method).to_ascii_uppercase(), "path": $path});
               if !fields.is_empty() { route["fields"] = json!(fields); }
+              $(
+                  let query: &[&str] = $query;
+                  if !query.is_empty() { route["query"] = json!(query); }
+              )?
               routes.push(route);)+
             routes
         }
@@ -159,22 +181,6 @@ fn environment_fields() -> Vec<&'static str> {
     [vec!["name", "slug"], SettingsPatch::FIELDS.to_vec()].concat()
 }
 
-const USER_FIELDS: &[&str] = &[
-    "given_name",
-    "family_name",
-    "email",
-    "username",
-    "active",
-    "employee_number",
-    "cost_center",
-    "organization",
-    "division",
-    "department",
-    "manager_id",
-    "attributes",
-];
-const GROUP_FIELDS: &[&str] = &["display_name", "member_ids"];
-
 api_routes! {
     get "/api/v1", vec![] => catalog, false;
     get "/api/v1/status", vec![] => status, false;
@@ -185,9 +191,9 @@ api_routes! {
     get "/api/v1/tunnel", vec![] => tunnel, false;
     post "/api/v1/tunnel/retry", vec![] => tunnel_retry, false;
     get "/api/v1/config", vec![] => configuration, false;
-    patch "/api/v1/config", vec!["idp_base_url", "trust_forwarded_headers", "debug", "record_traffic", "record_secrets"] => update_configuration, true;
+    patch "/api/v1/config", GlobalConfigPatch::FIELDS.to_vec() => update_configuration, true;
     get "/api/v1/traffic", vec![] => traffic_snapshot, false;
-    patch "/api/v1/traffic/settings", vec!["record", "record_secrets"] => traffic_settings, false;
+    patch "/api/v1/traffic/settings", traffic::Input::FIELDS.to_vec() => traffic_settings, false;
     delete "/api/v1/traffic", vec![] => traffic_clear, false;
     get "/api/v1/environments", vec![] => environments, false;
     post "/api/v1/environments", environment_fields() => create_environment, true;
@@ -195,23 +201,23 @@ api_routes! {
     patch "/api/v1/environments/{environment_id}", environment_fields() => update_environment, true;
     delete "/api/v1/environments/{environment_id}", vec![] => delete_environment, true;
     get "/api/v1/environments/{environment_id}/users", vec![] => users, false;
-    post "/api/v1/environments/{environment_id}/users", USER_FIELDS.to_vec() => create_user, true;
+    post "/api/v1/environments/{environment_id}/users", UserPatch::FIELDS.to_vec() => create_user, true;
     get "/api/v1/environments/{environment_id}/users/{user_id}", vec![] => user, false;
-    patch "/api/v1/environments/{environment_id}/users/{user_id}", USER_FIELDS.to_vec() => update_user, true;
+    patch "/api/v1/environments/{environment_id}/users/{user_id}", UserPatch::FIELDS.to_vec() => update_user, true;
     delete "/api/v1/environments/{environment_id}/users/{user_id}", vec![] => delete_user, true;
     post "/api/v1/environments/{environment_id}/users/{user_id}/restore", vec![] => restore_user, true;
     get "/api/v1/environments/{environment_id}/users/{user_id}/operations", vec![] => user_operations, false;
-    post "/api/v1/environments/{environment_id}/users/bulk-delete", vec!["ids"] => delete_users, true;
+    post "/api/v1/environments/{environment_id}/users/bulk-delete", Selection::FIELDS.to_vec() => delete_users, true;
     get "/api/v1/environments/{environment_id}/groups", vec![] => groups, false;
-    post "/api/v1/environments/{environment_id}/groups", GROUP_FIELDS.to_vec() => create_group, true;
+    post "/api/v1/environments/{environment_id}/groups", GroupPatch::FIELDS.to_vec() => create_group, true;
     get "/api/v1/environments/{environment_id}/groups/{group_id}", vec![] => group, false;
-    patch "/api/v1/environments/{environment_id}/groups/{group_id}", GROUP_FIELDS.to_vec() => update_group, true;
+    patch "/api/v1/environments/{environment_id}/groups/{group_id}", GroupPatch::FIELDS.to_vec() => update_group, true;
     delete "/api/v1/environments/{environment_id}/groups/{group_id}", vec![] => delete_group, true;
     post "/api/v1/environments/{environment_id}/groups/{group_id}/restore", vec![] => restore_group, true;
     get "/api/v1/environments/{environment_id}/groups/{group_id}/operations", vec![] => group_operations, false;
-    post "/api/v1/environments/{environment_id}/groups/bulk-delete", vec!["ids"] => delete_groups, true;
+    post "/api/v1/environments/{environment_id}/groups/bulk-delete", Selection::FIELDS.to_vec() => delete_groups, true;
     post "/api/v1/environments/{environment_id}/tools/seed-sample", vec![] => seed_sample, true;
-    post "/api/v1/environments/{environment_id}/tools/create-users", vec!["count", "email_domain"] => create_users, true;
+    post "/api/v1/environments/{environment_id}/tools/create-users", CreateUsers::FIELDS.to_vec() => create_users, true;
     post "/api/v1/environments/{environment_id}/tools/activate-all", vec![] => activate_all, true;
     post "/api/v1/environments/{environment_id}/tools/deactivate-all", vec![] => deactivate_all, true;
     post "/api/v1/environments/{environment_id}/tools/delete-all", vec![] => delete_all, true;
@@ -223,7 +229,7 @@ api_routes! {
     post "/api/v1/environments/{environment_id}/scim/discover", vec![] => scim_discover, true;
     post "/api/v1/environments/{environment_id}/scim/test", vec![] => scim_test, false;
     get "/api/v1/environments/{environment_id}/sync/plan", vec![] => sync_plan, false;
-    get "/api/v1/environments/{environment_id}/sync/status", vec![] => sync_status, false;
+    get "/api/v1/environments/{environment_id}/sync/status", vec![], query &["after"] => sync_status, false;
     post "/api/v1/environments/{environment_id}/sync/start", vec![] => sync_start, false;
     post "/api/v1/environments/{environment_id}/sync/reconcile", vec![] => reconcile, false;
     post "/api/v1/environments/{environment_id}/sync/cancel", vec![] => sync_cancel, false;
@@ -231,32 +237,32 @@ api_routes! {
     get "/api/v1/environments/{environment_id}/sync/trace", vec![] => sync_trace, false;
     post "/api/v1/environments/{environment_id}/users/{user_id}/push", vec![] => push_user, false;
     post "/api/v1/environments/{environment_id}/groups/{group_id}/push", vec![] => push_group, false;
-    post "/api/v1/environments/{environment_id}/saml/sign-in", vec!["user_id", "login_identifier", "relay_state", "saml_request", "sig_alg", "signature", "redirect_query", "authn_strength"] => saml_sign_in, false;
-    post "/api/v1/environments/{environment_id}/saml/logout", vec!["session_id", "binding"] => saml_logout, false;
+    post "/api/v1/environments/{environment_id}/saml/sign-in", saml::SignIn::FIELDS.to_vec() => saml_sign_in, false;
+    post "/api/v1/environments/{environment_id}/saml/logout", saml::LogoutInput::FIELDS.to_vec() => saml_logout, false;
     get "/api/v1/environments/{environment_id}/saml/logouts", vec![] => saml_logouts, false;
-    post "/api/v1/environments/{environment_id}/oidc/authorize", vec!["user_id", "login_identifier", "response_type", "client_id", "redirect_uri", "state", "scope", "nonce", "code_challenge", "code_challenge_method", "acr_values", "authn_strength"] => authorize, false;
-    post "/api/v1/environments/{environment_id}/oidc/playground", vec!["user_id", "login_identifier", "faults", "refresh", "refresh_scope"] => playground, false;
+    post "/api/v1/environments/{environment_id}/oidc/authorize", authorize::Input::FIELDS.to_vec() => authorize, false;
+    post "/api/v1/environments/{environment_id}/oidc/playground", PlaygroundInput::FIELDS.to_vec() => playground, false;
     get "/api/v1/environments/{environment_id}/oidc/tokens", vec![] => oidc_tokens, false;
-    delete "/api/v1/environments/{environment_id}/oidc/tokens", vec![] => revoke_oidc_tokens, false;
+    delete "/api/v1/environments/{environment_id}/oidc/tokens", vec![], query &["user_id"] => revoke_oidc_tokens, false;
     get "/api/v1/environments/{environment_id}/sessions", vec![] => sessions, false;
-    delete "/api/v1/environments/{environment_id}/sessions", vec![] => end_sessions, false;
+    delete "/api/v1/environments/{environment_id}/sessions", vec![], query &["session_id"] => end_sessions, false;
     get "/api/v1/environments/{environment_id}/inspections/{protocol}", vec![] => inspections, false;
     get "/api/v1/environments/{environment_id}/flows", vec![] => flows, false;
     get "/api/v1/environments/{environment_id}/faults", vec![] => fault_get, false;
-    put "/api/v1/environments/{environment_id}/faults", vec!["id_token_ttl", "assertion_ttl", "clock_skew", "break_signature", "drop_claims", "token_error", "saml_status", "tamper"] => fault_put, false;
+    put "/api/v1/environments/{environment_id}/faults", Faults::FIELDS.to_vec() => fault_put, false;
     delete "/api/v1/environments/{environment_id}/faults", vec![] => fault_delete, false;
     get "/api/v1/environments/{environment_id}/scenarios", vec![] => scenarios_get, false;
-    post "/api/v1/environments/{environment_id}/scenarios/arm", vec!["preset_id", "count"] => scenarios_arm, false;
+    post "/api/v1/environments/{environment_id}/scenarios/arm", scenarios::Input::FIELDS.to_vec() => scenarios_arm, false;
     post "/api/v1/environments/{environment_id}/scenarios/disarm", vec![] => scenarios_disarm, false;
     get "/api/v1/environments/{environment_id}/connection", vec![] => connection, false;
     get "/api/v1/environments/{environment_id}/lifecycle", vec![] => lifecycle_list, false;
     get "/api/v1/environments/{environment_id}/lifecycle/{run_id}", vec![] => lifecycle_get, false;
-    post "/api/v1/environments/{environment_id}/lifecycle/joiner", vec!["given_name", "family_name", "email", "username", "group_ids"] => lifecycle_joiner, true;
-    post "/api/v1/environments/{environment_id}/lifecycle/mover", vec!["user_id", "add_group_ids", "remove_group_ids"] => lifecycle_mover, true;
-    post "/api/v1/environments/{environment_id}/lifecycle/leaver", vec!["user_id"] => lifecycle_leaver, true;
+    post "/api/v1/environments/{environment_id}/lifecycle/joiner", JoinerInput::FIELDS.to_vec() => lifecycle_joiner, true;
+    post "/api/v1/environments/{environment_id}/lifecycle/mover", MoverInput::FIELDS.to_vec() => lifecycle_mover, true;
+    post "/api/v1/environments/{environment_id}/lifecycle/leaver", lifecycle::Leaver::FIELDS.to_vec() => lifecycle_leaver, true;
     get "/api/v1/environments/{environment_id}/signing-keys", vec![] => signing_keys, false;
-    post "/api/v1/environments/{environment_id}/signing-keys/rotate", vec!["grace_period", "certificate_validity"] => rotate_key, true;
-    post "/api/v1/environments/{environment_id}/restore", vec!["version", "exported_at", "state", "user_operations", "group_operations", "user_sync", "group_sync"] => restore_backup, true;
+    post "/api/v1/environments/{environment_id}/signing-keys/rotate", keys::Rotate::FIELDS.to_vec() => rotate_key, true;
+    post "/api/v1/environments/{environment_id}/restore", StateBackup::FIELDS.to_vec() => restore_backup, true;
 }
 
 struct ApiError(StatusCode, String);
@@ -340,7 +346,22 @@ async fn run<T: Send + 'static>(
 }
 
 async fn catalog() -> Json<Value> {
-    Json(json!({"version": "v1", "routes": routes()}))
+    Json(json!({
+        "version": "v1",
+        "routes": routes(),
+        "enums": {
+            "persona": crate::configuration::PERSONAS,
+            "chooser_mode": crate::configuration::CHOOSER_MODES,
+            "saml_name_id_field": crate::configuration::SAML_NAME_ID_FIELDS,
+            "saml_signing_mode": crate::configuration::SAML_SIGNING_MODES,
+            "saml_encryption_algorithm": crate::configuration::SAML_ENCRYPTION_ALGORITHMS,
+            "certificate_validity": crate::signing::CertificateValidity::ALL,
+            "authn_strength": crate::oidc::AUTHN_STRENGTHS,
+            "saml_logout_binding": saml::SAML_LOGOUT_BINDINGS,
+            "saml_status": crate::oidc::SAML_STATUS_FAULTS,
+            "tamper": crate::oidc::TAMPER_FAULTS,
+        }
+    }))
 }
 
 async fn status(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
@@ -629,6 +650,9 @@ fn has_null(value: &Value) -> bool {
 struct Selection {
     ids: Vec<String>,
 }
+impl Selection {
+    const FIELDS: &[&str] = &["ids"];
+}
 
 async fn delete_users(
     State(state): State<ApiState>,
@@ -721,6 +745,9 @@ async fn restore_backup(
 struct CreateUsers {
     count: usize,
     email_domain: String,
+}
+impl CreateUsers {
+    const FIELDS: &[&str] = &["count", "email_domain"];
 }
 
 impl Default for CreateUsers {

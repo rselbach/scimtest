@@ -59,6 +59,14 @@ pub enum CertificateValidity {
 }
 
 impl CertificateValidity {
+    pub const ALL: &[&str] = &[
+        "standard",
+        "expired",
+        "not_yet_valid",
+        "no_expiration",
+        "zero_time",
+    ];
+
     pub fn parse(value: &str) -> Result<Self, Error> {
         match value.trim() {
             "" | "standard" => Ok(Self::Standard),
@@ -67,7 +75,8 @@ impl CertificateValidity {
             "no_expiration" => Ok(Self::NoExpiration),
             "zero_time" => Ok(Self::ZeroTime),
             _ => Err(Error::Validation(format!(
-                "certificate validity {value:?} is not standard, expired, not_yet_valid, no_expiration, or zero_time"
+                "certificate validity {value:?} is not one of: {}",
+                Self::ALL.join(", ")
             ))),
         }
     }

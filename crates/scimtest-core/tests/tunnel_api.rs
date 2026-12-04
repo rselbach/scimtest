@@ -444,3 +444,67 @@ async fn headless_and_source_builds_remain_usable_without_an_enrolled_account() 
     );
     source.runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn public_router_exposes_exact_tunnel_routes_and_blocks_local_routes() {
+    let mut server = Server::new(false).await;
+    let app = App::new(Some(&server), false);
+    let environment = app
+        .runtime
+        .store
+        .create_environment(EnvironmentInput {
+            name: "Greendale".into(),
+            settings: SettingsPatch {
+                oidc_enabled: Some(true),
+                oidc_client_id: Some("study-group".into()),
+                oidc_redirect_uris: Some(vec!["https://greendale.example/callback".into()]),
+                persona: Some("entra".into()),
+                saml_enabled: Some(true),
+                saml_entity_id: Some("urn:greendale:sp".into()),
+                saml_acs_url: Some("https://greendale.example/acs".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    app.runtime
+        .store
+        .active_signing_key(&environment.id)
+        .unwrap();
+    app.wait(|snapshot| snapshot.connected).await;
+
+    for (methods, template) in scimtest_core::api::PUBLIC_TUNNEL_ROUTES {
+        let path = template
+            .replace("{slug}", "greendale")
+            .replace("{oid}", "00000000-0000-0000-0000-000000000000");
+        let tunneled = format!("/greendale{path}");
+        for method in *methods {
+            let (status, _, _) = public(&mut server, method, &tunneled, "203.0.113.7").await;
+            assert!(
+                status != 404 && status != 405,
+                "public route {method} {tunneled} returned {status}"
+            );
+        }
+    }
+
+    for local_only in [
+        "/greendale/api/v1",
+        "/greendale/api/v1/status",
+        "/greendale/apps/greendale/config.json",
+        "/greendale/saml/greendale/continue/ticket",
+        "/greendale/inspect/oidc/greendale/playground",
+    ] {
+        let (status, _, _) = public(&mut server, "GET", local_only, "203.0.113.7").await;
+        assert_eq!(status, 404, "{local_only}");
+    }
+    let (status, _, _) = public(
+        &mut server,
+        "GET",
+        "/greendale/oidc/greendale/token",
+        "203.0.113.7",
+    )
+    .await;
+    assert_eq!(status, 405);
+
+    app.runtime.shutdown().await.unwrap();
+}

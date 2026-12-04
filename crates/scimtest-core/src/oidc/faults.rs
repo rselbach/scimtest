@@ -16,6 +16,17 @@ pub struct Faults {
     pub tamper: Vec<String>,
 }
 impl Faults {
+    pub const FIELDS: &[&str] = &[
+        "id_token_ttl",
+        "assertion_ttl",
+        "clock_skew",
+        "break_signature",
+        "drop_claims",
+        "token_error",
+        "saml_status",
+        "tamper",
+    ];
+
     pub fn validate(&self) -> std::result::Result<(), Error> {
         self.clone().normalized().map(|_| ())
     }
@@ -38,9 +49,10 @@ impl Faults {
         }
         self.saml_status = self.saml_status.trim().to_owned();
         if !self.saml_status.is_empty() && self.saml_status_value().is_none() {
-            return Err(Error::Validation(
-                "saml_status must be Responder or AuthnFailed".into(),
-            ));
+            return Err(Error::Validation(format!(
+                "saml_status must be {}",
+                SAML_STATUS_FAULTS.join(" or ")
+            )));
         }
         if self.saml_status.eq_ignore_ascii_case("responder") {
             self.saml_status = "Responder".into();
@@ -60,7 +72,8 @@ impl Faults {
         for fault in &self.tamper {
             if !TAMPER_FAULTS.contains(&fault.as_str()) {
                 return Err(Error::Validation(format!(
-                    "ignored unknown fault_tamper {fault:?}"
+                    "unknown tamper fault {fault:?}; valid values: {}",
+                    TAMPER_FAULTS.join(", ")
                 )));
             }
         }
@@ -238,7 +251,9 @@ fn comma_values(values: &[String]) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-const TAMPER_FAULTS: &[&str] = &[
+pub const SAML_STATUS_FAULTS: &[&str] = &["Responder", "AuthnFailed"];
+
+pub const TAMPER_FAULTS: &[&str] = &[
     "wrong_issuer",
     "wrong_audience",
     "unknown_kid",
