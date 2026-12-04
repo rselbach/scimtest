@@ -189,12 +189,14 @@ impl Workspace {
         };
         let id = directory.environment.id.clone();
         let refresh = force_refresh || self.oidc.refresh;
+        #[allow(clippy::needless_update)]
         let input = PlaygroundInput {
             user_id,
             login_identifier,
             refresh,
             refresh_scope,
             faults: fault(self.oidc.fault),
+            ..Default::default()
         };
         self.open_panel(WorkspacePanel::OidcPlayground);
         self.oidc.previous_claims_open = false;
