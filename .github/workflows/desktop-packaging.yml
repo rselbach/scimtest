@@ -104,21 +104,23 @@ jobs:
           name: scimtest-desktop-linux-amd64
           path: build
       - name: Make desktop executable runnable
-        run: chmod +x build/scimtest-desktop
+        run: |
+          chmod +x build/scimtest-desktop
+          printf '# scimtest preview\n\nDisposable CI build.\n' > build/notes.md
       - name: Install packaging and smoke-test dependencies
         run: ./packaging/rust/install-linux-deps.sh --packaging-only
       - name: Build and install Debian package
         if: matrix.kind == 'deb'
         run: |
           mkdir -p release
-          ./packaging/linux/build-deb.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_amd64.deb 0.0.0 amd64
+          ./packaging/linux/build-deb.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_amd64.deb 0.0.0 amd64 build/notes.md
           dpkg-deb --info release/scimtest-desktop_0.0.0_linux_amd64.deb
           DEBIAN_FRONTEND=noninteractive apt-get install -y ./release/scimtest-desktop_0.0.0_linux_amd64.deb
       - name: Build and install RPM
         if: matrix.kind == 'rpm'
         run: |
           mkdir -p release
-          ./packaging/linux/build-rpm.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_x86_64.rpm 0.0.0 amd64
+          ./packaging/linux/build-rpm.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_x86_64.rpm 0.0.0 amd64 build/notes.md
           rpm -qip release/scimtest-desktop_0.0.0_linux_x86_64.rpm
           dnf install -y release/scimtest-desktop_0.0.0_linux_x86_64.rpm
       - name: Build and install Arch package
@@ -127,11 +129,11 @@ jobs:
           mkdir -p release
           useradd --create-home package-builder
           chown -R package-builder:package-builder build release
-          runuser -u package-builder -- ./packaging/linux/build-arch-package.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst 0.0.0 amd64
+          runuser -u package-builder -- ./packaging/linux/build-arch-package.sh build/scimtest-desktop release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst 0.0.0 amd64 build/notes.md
           pacman -Qip release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst
           pacman -U --noconfirm release/scimtest-desktop_0.0.0_linux_x86_64.pkg.tar.zst
-      - name: Verify package kind metadata
-        run: test "$(cat /usr/share/scimtest-desktop/package-kind)" = "${PACKAGE_KIND}"
+      - name: Verify installed desktop metadata and icons
+        run: python3 packaging/linux/verify-desktop-install.py --package-kind "${PACKAGE_KIND}" --expect-release-notes
       - name: Verify installed desktop window and runtime
         run: dbus-run-session -- xvfb-run -a python3 packaging/rust/smoke-test.py /usr/bin/scimtest-desktop --expect-account
       - uses: actions/upload-artifact@v7

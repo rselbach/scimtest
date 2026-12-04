@@ -36,7 +36,7 @@ main() {
   stage_dir="$(mktemp -d /tmp/scimtest-dmg.XXXXXX)"
   trap cleanup EXIT
 
-  cp -R "${app_path}" "${stage_dir}/scimtest.app"
+  ditto "${app_path}" "${stage_dir}/scimtest.app"
   ln -s /Applications "${stage_dir}/Applications"
   hdiutil create \
     -volname scimtest \

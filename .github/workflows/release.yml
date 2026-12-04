@@ -118,7 +118,7 @@ jobs:
 
   package-desktop-linux:
     name: Linux desktop (${{ matrix.kind }})
-    needs: [build-desktop-linux]
+    needs: [build-desktop-linux, release-notes]
     runs-on: ubuntu-24.04
     container: ${{ matrix.container }}
     strategy:
@@ -147,6 +147,10 @@ jobs:
         with:
           name: scimtest-desktop-linux-amd64
           path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: scimtest-release-notes
+          path: build
       - name: Make desktop executable runnable
         run: chmod +x build/scimtest-desktop
       - name: Install packaging and smoke-test dependencies
@@ -156,14 +160,14 @@ jobs:
         run: |
           mkdir -p release
           package="release/scimtest-desktop_${RELEASE_VERSION#v}_linux_amd64.deb"
-          ./packaging/linux/build-deb.sh build/scimtest-desktop "${package}" "${RELEASE_VERSION#v}" amd64
+          ./packaging/linux/build-deb.sh build/scimtest-desktop "${package}" "${RELEASE_VERSION#v}" amd64 build/release-notes.md
           DEBIAN_FRONTEND=noninteractive apt-get install -y "./${package}"
       - name: Package and install Fedora app
         if: matrix.kind == 'rpm'
         run: |
           mkdir -p release
           package="release/scimtest-desktop_${RELEASE_VERSION#v}_linux_x86_64.rpm"
-          ./packaging/linux/build-rpm.sh build/scimtest-desktop "${package}" "${RELEASE_VERSION#v}" amd64
+          ./packaging/linux/build-rpm.sh build/scimtest-desktop "${package}" "${RELEASE_VERSION#v}" amd64 build/release-notes.md
           dnf install -y "${package}"
       - name: Package and install Arch app
         if: matrix.kind == 'pkg.tar.zst'
@@ -172,13 +176,13 @@ jobs:
           useradd --create-home package-builder
           chown -R package-builder:package-builder build release
           package="release/scimtest-desktop_${RELEASE_VERSION#v}_linux_x86_64.pkg.tar.zst"
-          runuser -u package-builder -- ./packaging/linux/build-arch-package.sh build/scimtest-desktop "${package}" "${RELEASE_VERSION#v}" amd64
+          runuser -u package-builder -- ./packaging/linux/build-arch-package.sh build/scimtest-desktop "${package}" "${RELEASE_VERSION#v}" amd64 build/release-notes.md
           pacman -U --noconfirm "${package}"
-      - name: Verify package kind metadata
-        run: test "$(cat /usr/share/scimtest-desktop/package-kind)" = "${PACKAGE_KIND}"
+      - name: Verify installed desktop metadata and icons
+        run: python3 packaging/linux/verify-desktop-install.py --package-kind "${PACKAGE_KIND}" --expect-release-notes
       - name: Write package checksums
         run: |
-          (cd release && sha256sum ./*) > checksums.txt
+          (cd release && files=(./*) && sha256sum -- "${files[@]#./}") > checksums.txt
           mv checksums.txt "release/scimtest-desktop_${RELEASE_VERSION#v}_${PACKAGE_KIND}_checksums.txt"
       - name: Smoke-test installed desktop app
         run: dbus-run-session -- xvfb-run -a python3 packaging/rust/smoke-test.py /usr/bin/scimtest-desktop --expect-account
@@ -275,7 +279,8 @@ jobs:
       - name: Write server checksums
         run: |
           cd dist
-          sha256sum ./*.tar.gz > checksums.txt
+          files=(./*.tar.gz)
+          sha256sum -- "${files[@]#./}" > checksums.txt
       - uses: actions/upload-artifact@v7
         with:
           name: scimtest-server-release

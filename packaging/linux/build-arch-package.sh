@@ -4,9 +4,10 @@
 set -euo pipefail
 
 stage_dir=""
+readonly ICON_SIZES=(16 32 48 64 128 256 512)
 
 usage() {
-  echo "usage: $0 BINARY OUTPUT_PACKAGE VERSION ARCHITECTURE" >&2
+  echo "usage: $0 BINARY OUTPUT_PACKAGE VERSION ARCHITECTURE [RELEASE_NOTES]" >&2
 }
 
 cleanup() {
@@ -16,29 +17,43 @@ cleanup() {
 }
 
 main() {
-  if (( $# != 4 )); then
+  if (( $# < 4 || $# > 5 )); then
     usage
     return 2
   fi
 
+  local binary_path="$1"
+  local output_path="$2"
+  local version="$3"
   local architecture="$4"
+  local release_notes_path="${5:-}"
   local arch_package
   local arch_version
-  local binary_path="$1"
-  local binary_sha256
-  local desktop_sha256
-  local icon_sha256
-  local license_sha256
-  local output_path="$2"
-  local package_kind_sha256
   local package_path
   local project_root
   local script_dir
-  local version="$3"
-  local dependencies
-  dependencies="'fontconfig' 'freetype2' 'libxcb' 'libxkbcommon' "
-  dependencies+="'libxkbcommon-x11' 'wayland' 'vulkan-icd-loader' "
-  dependencies+="'libx11' 'libxcursor' 'libxi'"
+  local size
+  local file_name
+  local sum
+  local source_entries=""
+  local sha_entries=""
+  local package_icons=""
+  local package_notes=""
+  local -a deps=(
+    'ca-certificates'
+    'hicolor-icon-theme'
+    'fontconfig'
+    'libxcb'
+    'libxkbcommon'
+    'libxkbcommon-x11'
+    'wayland'
+    'vulkan-icd-loader'
+    'libx11'
+    'libxcursor'
+    'libxi'
+    'xdg-utils'
+  )
+  local -a source_files=()
   local -a package_paths=()
 
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,7 +62,7 @@ main() {
   output_path="$(realpath -m "${output_path}")"
 
   if [[ ! -x "${binary_path}" ]]; then
-    echo "desktop executable does not exist or is not executable: ${binary_path}" >&2
+    echo "desktop executable missing or not executable: ${binary_path}" >&2
     return 1
   fi
   case "${architecture}" in
@@ -72,8 +87,21 @@ main() {
     echo "output package already exists: ${output_path}" >&2
     return 1
   fi
+  if [[ -n "${release_notes_path}" ]]; then
+    release_notes_path="$(realpath "${release_notes_path}")"
+    if [[ ! -s "${release_notes_path}" ]]; then
+      echo "release notes missing or empty: ${release_notes_path}" >&2
+      return 1
+    fi
+  fi
+  for size in "${ICON_SIZES[@]}"; do
+    if [[ ! -f "${script_dir}/icons/${size}x${size}.png" ]]; then
+      echo "missing icon asset: ${script_dir}/icons/${size}x${size}.png" >&2
+      return 1
+    fi
+  done
   if (( EUID == 0 )); then
-    echo "makepkg cannot run as root; run this script as an unprivileged user" >&2
+    echo "makepkg cannot run as root; run as an unprivileged user" >&2
     return 1
   fi
   if ! command -v makepkg >/dev/null; then
@@ -87,17 +115,43 @@ main() {
   install -m 0755 "${binary_path}" "${stage_dir}/scimtest-desktop"
   install -m 0644 "${script_dir}/com.rselbach.scimtest.desktop" \
     "${stage_dir}/com.rselbach.scimtest.desktop"
-  install -m 0644 "${project_root}/packaging/macos/AppIcon.png" \
-    "${stage_dir}/scimtest.png"
   install -m 0644 "${project_root}/LICENSE" "${stage_dir}/LICENSE"
   printf 'pkg.tar.zst\n' >"${stage_dir}/package-kind"
   chmod 0644 "${stage_dir}/package-kind"
 
-  binary_sha256="$(sha256sum "${stage_dir}/scimtest-desktop" | cut -d ' ' -f 1)"
-  desktop_sha256="$(sha256sum "${stage_dir}/com.rselbach.scimtest.desktop" | cut -d ' ' -f 1)"
-  icon_sha256="$(sha256sum "${stage_dir}/scimtest.png" | cut -d ' ' -f 1)"
-  license_sha256="$(sha256sum "${stage_dir}/LICENSE" | cut -d ' ' -f 1)"
-  package_kind_sha256="$(sha256sum "${stage_dir}/package-kind" | cut -d ' ' -f 1)"
+  source_files=(
+    scimtest-desktop
+    com.rselbach.scimtest.desktop
+    LICENSE
+    package-kind
+  )
+  for size in "${ICON_SIZES[@]}"; do
+    file_name="icon-${size}x${size}.png"
+    install -m 0644 "${script_dir}/icons/${size}x${size}.png" \
+      "${stage_dir}/${file_name}"
+    source_files+=("${file_name}")
+    package_icons+="  install -Dpm0644 \"\${srcdir}/${file_name}\" \\"$'\n'
+    package_icons+="    \"\${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/com.rselbach.scimtest.png\""$'\n'
+  done
+
+  if [[ -n "${release_notes_path}" ]]; then
+    install -m 0644 "${release_notes_path}" "${stage_dir}/ReleaseNotes.md"
+    source_files+=(ReleaseNotes.md)
+    package_notes=$'  install -Dpm0644 "${srcdir}/ReleaseNotes.md" \\\n'
+    package_notes+=$'    "${pkgdir}/usr/share/scimtest-desktop/ReleaseNotes.md"\n'
+  fi
+
+  for file_name in "${source_files[@]}"; do
+    sum="$(sha256sum "${stage_dir}/${file_name}" | cut -d ' ' -f 1)"
+    source_entries+="  '${file_name}'"$'\n'
+    sha_entries+="  '${sum}'"$'\n'
+  done
+
+  local dep_entries=""
+  local dep
+  for dep in "${deps[@]}"; do
+    dep_entries+="'${dep}' "
+  done
 
   cat >"${stage_dir}/PKGBUILD" <<EOF
 pkgname=scimtest-desktop
@@ -107,35 +161,23 @@ pkgdesc='Local SCIM, OIDC, and SAML integration testing'
 arch=('${arch_package}')
 url='https://github.com/rselbach/scimtest'
 license=('Apache-2.0')
-depends=('ca-certificates' ${dependencies} 'xdg-utils')
+depends=(${dep_entries% })
 options=('!debug')
 source=(
-  'scimtest-desktop'
-  'com.rselbach.scimtest.desktop'
-  'scimtest.png'
-  'LICENSE'
-  'package-kind'
-)
+${source_entries})
 sha256sums=(
-  '${binary_sha256}'
-  '${desktop_sha256}'
-  '${icon_sha256}'
-  '${license_sha256}'
-  '${package_kind_sha256}'
-)
+${sha_entries})
 
 package() {
   install -Dpm0755 "\${srcdir}/scimtest-desktop" \
     "\${pkgdir}/usr/bin/scimtest-desktop"
   install -Dpm0644 "\${srcdir}/com.rselbach.scimtest.desktop" \
     "\${pkgdir}/usr/share/applications/com.rselbach.scimtest.desktop"
-  install -Dpm0644 "\${srcdir}/scimtest.png" \
-    "\${pkgdir}/usr/share/icons/hicolor/1024x1024/apps/scimtest.png"
-  install -Dpm0644 "\${srcdir}/LICENSE" \
+${package_icons}  install -Dpm0644 "\${srcdir}/LICENSE" \
     "\${pkgdir}/usr/share/licenses/scimtest-desktop/LICENSE"
   install -Dpm0644 "\${srcdir}/package-kind" \
     "\${pkgdir}/usr/share/scimtest-desktop/package-kind"
-}
+${package_notes}}
 EOF
 
   (

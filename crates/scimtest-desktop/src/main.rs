@@ -158,7 +158,13 @@ fn app(
 fn main() -> Result<()> {
     rune::orderly_exit();
     rune::prewarm_gpu();
-    rune::set_app_id("scimtest-desktop");
+    rune::set_app_id(scimtest_core::update::BUNDLE_ID);
+    #[cfg(target_os = "linux")]
+    if let Err(error) =
+        rune::set_app_icon(include_bytes!("../../../packaging/linux/icons/256x256.png").as_slice())
+    {
+        eprintln!("Set application icon: {error}");
+    }
     let executor = tokio::runtime::Runtime::new()?;
     if let Some(state) = std::env::var_os("SCIMTEST_PREVIEW_STATE") {
         return preview(executor, PathBuf::from(state));

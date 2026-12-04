@@ -58,9 +58,10 @@ SCIMTEST_APPLICATION_PROFILE_ID='<32-character-profile-id>' \
 Use `linux` instead of `macos` to build a single Linux desktop binary without
 embedding a package format (or pass `deb`, `rpm`, or `pkg.tar.zst` to embed a
 fallback `SCIMTEST_PACKAGE_KIND` directly). Each Linux packaging script takes
-four arguments: binary, output package, version, and architecture (`amd64` or
-`arm64`), and writes `/usr/share/scimtest-desktop/package-kind` so the binary
-detects its package format at runtime. Packages declare the window-system and
+four required arguments — binary, output package, version, and architecture
+(`amd64` or `arm64`) — plus an optional fifth `RELEASE_NOTES` markdown path, and
+writes `/usr/share/scimtest-desktop/package-kind` so the binary detects its
+package format at runtime. Packages declare the window-system, icon-theme, and
 Vulkan runtime dependencies.
 
 The release workflow builds Rust once on Linux (`linux`) and packages that

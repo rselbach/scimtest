@@ -24,8 +24,8 @@ install_apt() {
     libvulkan-dev
   )
   local -a packaging_pkgs=(
-    ca-certificates python3 mesa-vulkan-drivers fonts-dejavu-core
-    xdotool xvfb xauth dbus-x11
+    binutils ca-certificates desktop-file-utils python3
+    mesa-vulkan-drivers fonts-dejavu-core xdotool xvfb xauth dbus-x11
   )
   local -a packages=()
   local -a flags=()
@@ -56,7 +56,7 @@ install_dnf() {
     vulkan-loader-devel
   )
   local -a packaging_pkgs=(
-    python3 mesa-vulkan-drivers dejavu-sans-fonts
+    desktop-file-utils python3 mesa-vulkan-drivers dejavu-sans-fonts
     xdotool xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon
     rpm-build findutils tar gzip which
   )
@@ -81,7 +81,7 @@ install_pacman() {
     vulkan-headers vulkan-icd-loader
   )
   local -a packaging_pkgs=(
-    python vulkan-swrast ttf-dejavu
+    desktop-file-utils python vulkan-swrast ttf-dejavu
     xdotool xorg-server-xvfb xorg-xauth dbus
   )
   local -a packages=()

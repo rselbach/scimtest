@@ -15,14 +15,33 @@ pub struct Information {
     body: String,
 }
 
+fn resolve_bundled_notes(exe: Option<&Path>, system_notes: Option<&Path>) -> Option<String> {
+    let macos_notes = exe
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(|dir| dir.join("Resources/ReleaseNotes.md"));
+    let linux_notes = exe
+        .and_then(Path::parent)
+        .map(|dir| dir.join("../share/scimtest-desktop/ReleaseNotes.md"));
+    for path in [macos_notes.as_deref(), linux_notes.as_deref(), system_notes]
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && !text.trim().is_empty()
+        {
+            return Some(text);
+        }
+    }
+    None
+}
+
 fn bundled_notes() -> Option<String> {
-    let path = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .parent()?
-        .join("Resources/ReleaseNotes.md");
-    let text = std::fs::read_to_string(path).ok()?;
-    (!text.trim().is_empty()).then_some(text)
+    #[cfg(target_os = "macos")]
+    let system_notes = None;
+    #[cfg(not(target_os = "macos"))]
+    let system_notes = Some(Path::new("/usr/share/scimtest-desktop/ReleaseNotes.md"));
+    resolve_bundled_notes(std::env::current_exe().ok().as_deref(), system_notes)
 }
 
 pub fn about() -> (String, String) {
@@ -155,4 +174,77 @@ pub fn view(s: &Information, cx: &mut Cx<Information>) -> El {
             ),
         );
     rune_kit::root(body, Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_bundled_notes;
+    use std::path::Path;
+
+    #[test]
+    fn resolves_macos_bundle_release_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe_dir = dir.path().join("Contents/MacOS");
+        let resources_dir = dir.path().join("Contents/Resources");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(&resources_dir).unwrap();
+        std::fs::write(resources_dir.join("ReleaseNotes.md"), "# macOS notes\n").unwrap();
+        let exe = exe_dir.join("scimtest");
+
+        assert_eq!(
+            resolve_bundled_notes(Some(&exe), None).as_deref(),
+            Some("# macOS notes\n")
+        );
+    }
+
+    #[test]
+    fn resolves_linux_relative_release_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        let share_dir = dir.path().join("share/scimtest-desktop");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&share_dir).unwrap();
+        std::fs::write(share_dir.join("ReleaseNotes.md"), "# Linux notes\n").unwrap();
+        let exe = bin_dir.join("scimtest-desktop");
+        let missing_system = dir.path().join("missing/ReleaseNotes.md");
+
+        assert_eq!(
+            resolve_bundled_notes(Some(&exe), Some(&missing_system)).as_deref(),
+            Some("# Linux notes\n")
+        );
+    }
+
+    #[test]
+    fn falls_back_to_system_release_notes_when_relative_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("scimtest-desktop");
+        let system_notes = dir.path().join("system-ReleaseNotes.md");
+        std::fs::write(&system_notes, "# System notes\n").unwrap();
+
+        assert_eq!(
+            resolve_bundled_notes(Some(&exe), Some(&system_notes)).as_deref(),
+            Some("# System notes\n")
+        );
+    }
+
+    #[test]
+    fn ignores_blank_release_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        let share_dir = dir.path().join("share/scimtest-desktop");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&share_dir).unwrap();
+        std::fs::write(share_dir.join("ReleaseNotes.md"), "   \n\t\n").unwrap();
+        let exe = bin_dir.join("scimtest-desktop");
+        let system_notes = dir.path().join("system-ReleaseNotes.md");
+        std::fs::write(&system_notes, "\n").unwrap();
+
+        assert_eq!(resolve_bundled_notes(Some(&exe), Some(&system_notes)), None);
+        assert_eq!(
+            resolve_bundled_notes(None, Some(Path::new("/nonexistent/ReleaseNotes.md"))),
+            None
+        );
+    }
 }

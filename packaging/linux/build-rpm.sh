@@ -4,9 +4,10 @@
 set -euo pipefail
 
 top_dir=""
+readonly ICON_SIZES=(16 32 48 64 128 256 512)
 
 usage() {
-  echo "usage: $0 BINARY OUTPUT_RPM VERSION ARCHITECTURE" >&2
+  echo "usage: $0 BINARY OUTPUT_RPM VERSION ARCHITECTURE [RELEASE_NOTES]" >&2
 }
 
 cleanup() {
@@ -16,30 +17,43 @@ cleanup() {
 }
 
 main() {
-  if (( $# != 4 )); then
+  if (( $# < 4 || $# > 5 )); then
     usage
     return 2
   fi
 
-  local architecture="$4"
   local binary_path="$1"
   local output_path="$2"
+  local version="$3"
+  local architecture="$4"
+  local release_notes_path="${5:-}"
   local project_root
   local rpm_arch
   local rpm_path
   local rpm_version
   local script_dir
-  local version="$3"
-  local dependencies
-  dependencies=$'Requires: fontconfig\nRequires: freetype\nRequires: libxcb'
-  dependencies+=$'\nRequires: libxkbcommon\nRequires: libxkbcommon-x11'
-  dependencies+=$'\nRequires: libwayland-client.so.0()(64bit)'
-  dependencies+=$'\nRequires: libwayland-cursor.so.0()(64bit)'
-  dependencies+=$'\nRequires: vulkan-loader'
-  dependencies+=$'\nRequires: libX11.so.6()(64bit)'
-  dependencies+=$'\nRequires: libX11-xcb.so.1()(64bit)'
-  dependencies+=$'\nRequires: libXcursor.so.1()(64bit)'
-  dependencies+=$'\nRequires: libXi.so.6()(64bit)'
+  local size
+  local install_icons=""
+  local file_icons=""
+  local install_notes=""
+  local file_notes=""
+  local -a requires=(
+    "ca-certificates"
+    "hicolor-icon-theme"
+    "fontconfig"
+    "libxcb"
+    "libxkbcommon"
+    "libxkbcommon-x11"
+    "libwayland-client.so.0()(64bit)"
+    "vulkan-loader"
+    "libX11.so.6()(64bit)"
+    "libX11-xcb.so.1()(64bit)"
+    "libXcursor.so.1()(64bit)"
+    "libXi.so.6()(64bit)"
+    "xdg-utils"
+  )
+  local dependencies=""
+  local dep
   local -a rpm_paths=()
 
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,7 +62,7 @@ main() {
   output_path="$(realpath -m "${output_path}")"
 
   if [[ ! -x "${binary_path}" ]]; then
-    echo "desktop executable does not exist or is not executable: ${binary_path}" >&2
+    echo "desktop executable missing or not executable: ${binary_path}" >&2
     return 1
   fi
   case "${architecture}" in
@@ -73,10 +87,27 @@ main() {
     echo "output package already exists: ${output_path}" >&2
     return 1
   fi
+  if [[ -n "${release_notes_path}" ]]; then
+    release_notes_path="$(realpath "${release_notes_path}")"
+    if [[ ! -s "${release_notes_path}" ]]; then
+      echo "release notes missing or empty: ${release_notes_path}" >&2
+      return 1
+    fi
+  fi
+  for size in "${ICON_SIZES[@]}"; do
+    if [[ ! -f "${script_dir}/icons/${size}x${size}.png" ]]; then
+      echo "missing icon asset: ${script_dir}/icons/${size}x${size}.png" >&2
+      return 1
+    fi
+  done
   if ! command -v rpmbuild >/dev/null; then
     echo "rpmbuild is required to build the RPM package" >&2
     return 1
   fi
+
+  for dep in "${requires[@]}"; do
+    dependencies+="Requires: ${dep}"$'\n'
+  done
 
   top_dir="$(mktemp -d)"
   trap cleanup EXIT
@@ -87,26 +118,37 @@ main() {
   install -m 0755 "${binary_path}" "${top_dir}/SOURCES/scimtest-desktop"
   install -m 0644 "${script_dir}/com.rselbach.scimtest.desktop" \
     "${top_dir}/SOURCES/com.rselbach.scimtest.desktop"
-  install -m 0644 "${project_root}/packaging/macos/AppIcon.png" \
-    "${top_dir}/SOURCES/scimtest.png"
   install -m 0644 "${project_root}/LICENSE" "${top_dir}/SOURCES/LICENSE"
   printf 'rpm\n' >"${top_dir}/SOURCES/package-kind"
   chmod 0644 "${top_dir}/SOURCES/package-kind"
+
+  for size in "${ICON_SIZES[@]}"; do
+    install -m 0644 "${script_dir}/icons/${size}x${size}.png" \
+      "${top_dir}/SOURCES/icon-${size}x${size}.png"
+    install_icons+="install -Dpm0644 \"%{_sourcedir}/icon-${size}x${size}.png\" \\"$'\n'
+    install_icons+="  \"%{buildroot}/usr/share/icons/hicolor/${size}x${size}/apps/com.rselbach.scimtest.png\""$'\n'
+    file_icons+="/usr/share/icons/hicolor/${size}x${size}/apps/com.rselbach.scimtest.png"$'\n'
+  done
+
+  if [[ -n "${release_notes_path}" ]]; then
+    install -m 0644 "${release_notes_path}" \
+      "${top_dir}/SOURCES/ReleaseNotes.md"
+    install_notes=$'install -Dpm0644 "%{_sourcedir}/ReleaseNotes.md" \\\n'
+    install_notes+=$'  "%{buildroot}/usr/share/scimtest-desktop/ReleaseNotes.md"\n'
+    file_notes=$'/usr/share/scimtest-desktop/ReleaseNotes.md\n'
+  fi
 
   cat >"${top_dir}/SPECS/scimtest-desktop.spec" <<EOF
 %global debug_package %{nil}
 
 Name: scimtest-desktop
 Version: ${rpm_version}
-Release: 1%{?dist}
+Release: 1
 Summary: Local SCIM, OIDC, and SAML integration testing
 License: Apache-2.0
 URL: https://github.com/rselbach/scimtest
 BuildArch: ${rpm_arch}
-Requires: ca-certificates
 ${dependencies}
-Requires: xdg-utils
-
 %description
 scimtest provides a desktop interface for testing identity provider and SCIM
 integrations without connecting the application under test to a production
@@ -121,19 +163,18 @@ install -Dpm0755 "%{_sourcedir}/scimtest-desktop" \
   "%{buildroot}/usr/bin/scimtest-desktop"
 install -Dpm0644 "%{_sourcedir}/com.rselbach.scimtest.desktop" \
   "%{buildroot}/usr/share/applications/com.rselbach.scimtest.desktop"
-install -Dpm0644 "%{_sourcedir}/scimtest.png" \
-  "%{buildroot}/usr/share/icons/hicolor/1024x1024/apps/scimtest.png"
-install -Dpm0644 "%{_sourcedir}/LICENSE" \
+${install_icons}install -Dpm0644 "%{_sourcedir}/LICENSE" \
   "%{buildroot}/usr/share/licenses/scimtest-desktop/LICENSE"
 install -Dpm0644 "%{_sourcedir}/package-kind" \
   "%{buildroot}/usr/share/scimtest-desktop/package-kind"
-
+${install_notes}
 %files
 %license /usr/share/licenses/scimtest-desktop/LICENSE
 /usr/bin/scimtest-desktop
 /usr/share/applications/com.rselbach.scimtest.desktop
-/usr/share/icons/hicolor/1024x1024/apps/scimtest.png
+${file_icons}%dir /usr/share/scimtest-desktop
 /usr/share/scimtest-desktop/package-kind
+${file_notes}
 EOF
 
   rpmbuild -bb \
