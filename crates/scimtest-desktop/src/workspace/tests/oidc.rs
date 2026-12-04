@@ -114,6 +114,7 @@ fn playground_fixture() -> Fixture {
             let _ = sender.send(update);
         }),
         shell: None,
+        preferences_path: None,
         store: store.clone(),
     });
     let mut rt = Runtime::new(

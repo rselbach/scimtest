@@ -90,6 +90,7 @@ fn spec() -> AppSpec<Workspace> {
 /// Builds the app around `services`, with its windows and menus.
 fn app(
     services: impl FnOnce(Lander, Shell) -> Services + 'static,
+    initial_color_scheme: rune::ColorScheme,
     argv: Option<Vec<String>>,
 ) -> (App<Workspace>, AppHandle<Workspace>) {
     let buttons = (workspace::view::TOOLBAR_HEIGHT - rune::Chrome::TRAFFIC_LIGHT) / 2.0;
@@ -99,13 +100,23 @@ fn app(
             traffic_lights: Some((buttons + 4.0, buttons)),
             drag_regions: true,
         })
+        .color_scheme(initial_color_scheme)
         .standard_menus()
         .on_close(|_, _| finish())
         .on_quit(|_, _| finish());
+    if cfg!(target_os = "macos") {
+        app = app.window_options(WindowOptions {
+            transparent: true,
+            ..Default::default()
+        });
+    }
     if let Some(argv) = argv {
         app = app.args(argv);
     }
     let handle = app.handle();
+    if initial_color_scheme != rune::ColorScheme::System {
+        handle.set_color_scheme(initial_color_scheme);
+    }
     let (information, information_window) = app.window(
         WindowSpec::new(
             "information",
@@ -200,6 +211,8 @@ fn main() -> Result<()> {
     let update_label = updater
         .is_some()
         .then(|| updates::Controller::new(updater.clone(), store.clone()).menu_label());
+    let preferences_path = theme::AppearancePreferences::path_for(&state_file);
+    let initial_prefs = theme::AppearancePreferences::load(&preferences_path);
     let (mut app, shell) = app(
         move |lander, shell| Services {
             updates: updates::Controller::new(updater, store.clone()),
@@ -211,7 +224,9 @@ fn main() -> Result<()> {
             api_url: url,
             lander,
             shell: Some(shell),
+            preferences_path: Some(preferences_path),
         },
+        initial_prefs.color_scheme,
         Some(Vec::new()),
     );
     for item in menus::items(update_label) {
@@ -287,7 +302,9 @@ fn preview(executor: tokio::runtime::Runtime, state: PathBuf) -> Result<()> {
         scimtest_core::tunnel::Service::new(store.clone(), None, 1)?
     };
     let handle = executor.handle().clone();
-    let (app, _) = app(
+    let preferences_path = theme::AppearancePreferences::path_for(&state);
+    let initial_prefs = theme::AppearancePreferences::load(&preferences_path);
+    let (mut app, _) = app(
         move |lander, shell| Services {
             updates: updates::Controller::new(None, store.clone()),
             store,
@@ -298,8 +315,13 @@ fn preview(executor: tokio::runtime::Runtime, state: PathBuf) -> Result<()> {
             api_url: "http://127.0.0.1:8080".into(),
             lander,
             shell: Some(shell),
+            preferences_path: Some(preferences_path),
         },
+        initial_prefs.color_scheme,
         None,
     );
+    for item in menus::items(None) {
+        app = app.menu_item(item);
+    }
     app.try_run().map_err(anyhow::Error::msg)
 }

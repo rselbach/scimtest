@@ -60,6 +60,7 @@ impl Fixture {
                 let _ = sender.send(update);
             }),
             shell: None,
+            preferences_path: None,
             store: store.clone(),
         });
         let mut rt = Runtime::new(
@@ -328,4 +329,31 @@ fn shortcuts_focus_search_and_save_the_open_editor() {
     fixture.rt.update(|state, _| state.save_shortcut());
     fixture.wait("the save", |state| !state.busy && state.editor.is_none());
     assert_eq!(fixture.state().message, "User saved");
+}
+
+#[test]
+fn settings_dialog_updates_appearance_and_surface_without_toolbar_controls() {
+    let mut fixture = Fixture::new();
+    assert!(!fixture.has("preview-material"));
+    assert!(!fixture.has("preview-appearance"));
+    fixture.click("settings");
+    assert!(fixture.state().settings_open);
+    assert!(fixture.has("settings-dialog"));
+    fixture.click("settings-scheme-light");
+    assert_eq!(fixture.state().color_scheme, rune::ColorScheme::Light);
+    fixture.click("settings-surface-glass");
+    assert_eq!(
+        fixture.state().surface_style,
+        crate::theme::SurfaceStyle::Glass
+    );
+    assert!(fixture.state().tint_with_theme);
+    fixture.click("settings-tint");
+    assert!(!fixture.state().tint_with_theme);
+    fixture.click("settings-theme-paper");
+    assert_eq!(
+        fixture.state().theme_preset,
+        crate::theme::ThemePreset::Paper
+    );
+    fixture.click("settings-done");
+    assert!(!fixture.state().settings_open);
 }

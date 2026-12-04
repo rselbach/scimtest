@@ -40,6 +40,7 @@ fn release_notes(s: &mut Workspace, _: &mut Tx) {
 /// The menu bar's custom items; `update_label` names the updater's next step.
 pub fn items(update_label: Option<String>) -> Vec<MenuItem<Workspace>> {
     let mut items = vec![
+        item("Settings…", |s, _| s.open_settings(), "super+comma").id("settings"),
         item("Save", |s, _| s.save_shortcut(), "super+s").menu("File"),
         item("Refresh", |s, _| s.refresh(), "super+r").menu("View"),
         item("Search Directory", |s, _| s.focus_search(), "super+f").menu("View"),
@@ -85,6 +86,8 @@ pub fn on_key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
         tx.close_window();
     } else if matches("mod+s") {
         s.save_shortcut();
+    } else if matches("mod+comma") {
+        s.open_settings();
     } else if matches("mod+r") {
         s.refresh();
     } else if matches("mod+f") {

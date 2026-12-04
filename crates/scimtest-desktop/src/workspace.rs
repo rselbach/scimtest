@@ -136,6 +136,7 @@ pub struct Services {
     pub updates: crate::updates::Controller,
     pub lander: Lander,
     pub shell: Option<crate::Shell>,
+    pub preferences_path: Option<std::path::PathBuf>,
 }
 
 pub struct Workspace {
@@ -185,6 +186,12 @@ pub struct Workspace {
     /// Edits land here when a field's editor closed before its handler ran.
     scratch: TextEdit,
     app_icon: Option<rune::Image>,
+    preferences_path: Option<std::path::PathBuf>,
+    pub(crate) settings_open: bool,
+    pub(crate) surface_style: crate::theme::SurfaceStyle,
+    pub(crate) color_scheme: rune::ColorScheme,
+    pub(crate) theme_preset: crate::theme::ThemePreset,
+    pub(crate) tint_with_theme: bool,
 }
 
 fn edit(value: &str) -> TextEdit {
@@ -203,6 +210,7 @@ impl Workspace {
             updates,
             lander,
             shell,
+            preferences_path,
         } = services;
         let tunnel_snapshot =
             tunnel
@@ -218,6 +226,10 @@ impl Workspace {
         let selected = directories
             .first()
             .map(|directory| directory.environment.id.clone());
+        let preferences = preferences_path
+            .as_deref()
+            .map(crate::theme::AppearancePreferences::load)
+            .unwrap_or_default();
         let mut view = Self {
             lander,
             shell,
@@ -263,6 +275,12 @@ impl Workspace {
             open_menu: None,
             scratch: TextEdit::new(""),
             app_icon: None,
+            preferences_path,
+            settings_open: false,
+            surface_style: preferences.surface,
+            color_scheme: preferences.color_scheme,
+            theme_preset: preferences.theme,
+            tint_with_theme: preferences.tint_with_theme,
         };
         if let Some(failure) = failure {
             view.message = failure;
@@ -292,6 +310,58 @@ impl Workspace {
     pub fn setup(&mut self, waker: rune::Waker) {
         let images = rune::ImageCache::new(waker);
         self.app_icon = Some(images.load(&include_bytes!("../assets/app-icon.png")[..]));
+    }
+
+    pub(crate) fn open_settings(&mut self) {
+        self.open_menu = None;
+        self.update_popover_open = false;
+        self.settings_open = true;
+    }
+
+    pub(crate) fn close_settings(&mut self) {
+        self.settings_open = false;
+    }
+
+    fn persist_appearance(&self) {
+        let Some(path) = &self.preferences_path else {
+            return;
+        };
+        let preferences = crate::theme::AppearancePreferences {
+            color_scheme: self.color_scheme,
+            surface: self.surface_style,
+            theme: self.theme_preset,
+            tint_with_theme: self.tint_with_theme,
+        };
+        if let Err(error) = preferences.save(path) {
+            eprintln!("Save appearance preferences: {error}");
+        }
+    }
+
+    pub(crate) fn set_surface_style(&mut self, style: crate::theme::SurfaceStyle, tx: &mut Tx) {
+        self.surface_style = style;
+        self.persist_appearance();
+        tx.color_motion(rune::tok::motion::CALM);
+    }
+
+    pub(crate) fn set_color_scheme(&mut self, scheme: rune::ColorScheme, tx: &mut Tx) {
+        self.color_scheme = scheme;
+        if let Some(shell) = &self.shell {
+            shell.app.set_color_scheme(scheme);
+        }
+        self.persist_appearance();
+        tx.color_motion(rune::tok::motion::CALM);
+    }
+
+    pub(crate) fn set_theme_preset(&mut self, theme: crate::theme::ThemePreset, tx: &mut Tx) {
+        self.theme_preset = theme;
+        self.persist_appearance();
+        tx.color_motion(rune::tok::motion::CALM);
+    }
+
+    pub(crate) fn toggle_tint_with_theme(&mut self, tx: &mut Tx) {
+        self.tint_with_theme = !self.tint_with_theme;
+        self.persist_appearance();
+        tx.color_motion(rune::tok::motion::CALM);
     }
 
     /// Follows the services' change channels for as long as the workspace lives.

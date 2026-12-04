@@ -97,8 +97,28 @@ pub static CLOSE: Icon = Icon {
     view: 16.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>"#,
 };
+pub static SETTINGS: Icon = Icon {
+    name: "scimtest-settings",
+    view: 16.0,
+    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" cx="8" cy="8" r="2.2"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/>"#,
+};
 pub static GITHUB: Icon = Icon {
     name: "scimtest-github",
     view: 24.0,
     body: r#"<path fill="currentColor" d="M12 .7a11.5 11.5 0 0 0-3.64 22.42c.58.1.79-.25.79-.56v-2.22c-3.22.7-3.9-1.37-3.9-1.37-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.57-.3-5.27-1.29-5.27-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.16 1.18A10.96 10.96 0 0 1 12 6.13c.98 0 1.95.13 2.87.39 2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.71 5.39-5.29 5.68.42.36.79 1.07.79 2.16v3.24c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z"/>"#,
+};
+pub static PREVIEW_LIGHT: Icon = Icon {
+    name: "scimtest-preview-light",
+    view: 56.0,
+    body: r##"<rect x="2" y="9" width="52" height="38" rx="6" fill="#fbf6ee" stroke="#000000" stroke-opacity="0.14" stroke-width="1"/><circle cx="8" cy="14.5" r="1.6" fill="#ff5f57"/><circle cx="13" cy="14.5" r="1.6" fill="#febc2e"/><circle cx="18" cy="14.5" r="1.6" fill="#28c840"/><rect x="5" y="19" width="46" height="10" rx="2.5" fill="#f1e8da" stroke="#000000" stroke-opacity="0.08" stroke-width="0.75"/><rect x="5" y="31.5" width="22" height="12.5" rx="2.5" fill="#f1e8da" stroke="#000000" stroke-opacity="0.08" stroke-width="0.75"/><rect x="29" y="31.5" width="22" height="12.5" rx="2.5" fill="#e8dfd0" stroke="#000000" stroke-opacity="0.08" stroke-width="0.75"/>"##,
+};
+pub static PREVIEW_DARK: Icon = Icon {
+    name: "scimtest-preview-dark",
+    view: 56.0,
+    body: r##"<rect x="2" y="9" width="52" height="38" rx="6" fill="#1c1c1e" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1"/><circle cx="8" cy="14.5" r="1.6" fill="#ff5f57"/><circle cx="13" cy="14.5" r="1.6" fill="#febc2e"/><circle cx="18" cy="14.5" r="1.6" fill="#28c840"/><rect x="5" y="19" width="46" height="10" rx="2.5" fill="#2c2c2e" stroke="#ffffff" stroke-opacity="0.10" stroke-width="0.75"/><rect x="5" y="31.5" width="22" height="12.5" rx="2.5" fill="#2c2c2e" stroke="#ffffff" stroke-opacity="0.10" stroke-width="0.75"/><rect x="29" y="31.5" width="22" height="12.5" rx="2.5" fill="#252528" stroke="#ffffff" stroke-opacity="0.10" stroke-width="0.75"/>"##,
+};
+pub static PREVIEW_AUTO: Icon = Icon {
+    name: "scimtest-preview-auto",
+    view: 56.0,
+    body: r##"<defs><clipPath id="scimtest-auto-dark"><polygon points="33,9 54,9 54,47 23,47"/></clipPath></defs><rect x="2" y="9" width="52" height="38" rx="6" fill="#fbf6ee" stroke="#000000" stroke-opacity="0.14" stroke-width="1"/><rect x="5" y="19" width="46" height="10" rx="2.5" fill="#f1e8da" stroke="#000000" stroke-opacity="0.08" stroke-width="0.75"/><rect x="5" y="31.5" width="22" height="12.5" rx="2.5" fill="#f1e8da" stroke="#000000" stroke-opacity="0.08" stroke-width="0.75"/><rect x="29" y="31.5" width="22" height="12.5" rx="2.5" fill="#e8dfd0" stroke="#000000" stroke-opacity="0.08" stroke-width="0.75"/><g clip-path="url(#scimtest-auto-dark)"><rect x="2" y="9" width="52" height="38" rx="6" fill="#1c1c1e" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1"/><rect x="5" y="19" width="46" height="10" rx="2.5" fill="#2c2c2e" stroke="#ffffff" stroke-opacity="0.10" stroke-width="0.75"/><rect x="5" y="31.5" width="22" height="12.5" rx="2.5" fill="#2c2c2e" stroke="#ffffff" stroke-opacity="0.10" stroke-width="0.75"/><rect x="29" y="31.5" width="22" height="12.5" rx="2.5" fill="#252528" stroke="#ffffff" stroke-opacity="0.10" stroke-width="0.75"/></g><circle cx="8" cy="14.5" r="1.6" fill="#ff5f57"/><circle cx="13" cy="14.5" r="1.6" fill="#febc2e"/><circle cx="18" cy="14.5" r="1.6" fill="#28c840"/>"##,
 };

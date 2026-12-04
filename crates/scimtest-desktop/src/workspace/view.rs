@@ -1,15 +1,21 @@
 use std::collections::BTreeSet;
 
-use rune::{Color, Cursor, Cx, El, Icon, LiveRegion, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{
+    Color, ColorScheme, Cursor, Cx, El, Icon, LiveRegion, ScrollSpec, SystemMaterial, Tx, col, el,
+    icon, row, text,
+};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Menu, MenuItem, ScrollBar,
+    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Menu, MenuItem,
+    ScrollBar, Switch,
 };
 use scimtest_core::model::{Directory, OperationLog};
 
 use super::{Editor, Tab, Workspace, WorkspacePanel};
 use crate::{
     icons,
-    theme::{BOLD, MEDIUM, Palette, SEMIBOLD, Ui},
+    theme::{
+        AppearancePreferences, BOLD, MEDIUM, Palette, SEMIBOLD, SurfaceStyle, ThemePreset, Ui,
+    },
 };
 
 /// The toolbar doubles as the window's titlebar, so its height places the macOS window buttons.
@@ -20,6 +26,115 @@ const SIDEBAR_WIDTH: f32 = 224.0;
 
 fn hex(value: u32) -> Color {
     rune::color::hex(&format!("#{value:06x}")).unwrap_or(Color::BLACK)
+}
+
+fn chrome_overlay_tint(ui: &Ui) -> Option<Color> {
+    match ui.surface {
+        SurfaceStyle::Flat => None,
+        SurfaceStyle::Glass => Some(if ui.tint_with_theme {
+            ui.p.sidebar.alpha(if ui.dark { 0.36 } else { 0.44 })
+        } else if ui.dark {
+            Color::BLACK.alpha(0.24)
+        } else {
+            Color::WHITE.alpha(0.32)
+        }),
+        SurfaceStyle::Vibrancy => (ui.tint_with_theme && ui.theme != ThemePreset::Default)
+            .then(|| ui.p.sidebar.alpha(if ui.dark { 0.24 } else { 0.30 })),
+    }
+}
+
+fn system_material_for(surface: SurfaceStyle) -> Option<SystemMaterial> {
+    match surface {
+        SurfaceStyle::Flat => None,
+        SurfaceStyle::Vibrancy => Some(SystemMaterial::Sidebar),
+        SurfaceStyle::Glass => Some(SystemMaterial::Glass),
+    }
+}
+
+fn wallpaper_tile(content: El) -> El {
+    el().size(84.0, 58.0)
+        .radius(10.0)
+        .continuous_corners()
+        .clip_rounded(10.0)
+        .linear_gradient(
+            std::f32::consts::PI * 0.78,
+            [
+                (0.0, hex(0x29a4ff)),
+                (0.52, hex(0x0974f1)),
+                (1.0, hex(0x0048b8)),
+            ],
+        )
+        .child(
+            el().absolute(-18.0, -14.0)
+                .size(72.0, 86.0)
+                .rotate(-0.42)
+                .linear_gradient(
+                    std::f32::consts::PI * 0.65,
+                    [
+                        (0.0, Color::WHITE.alpha(0.24)),
+                        (1.0, hex(0x4fc3ff).alpha(0.0)),
+                    ],
+                )
+                .a11y_hidden(),
+        )
+        .child(
+            el().absolute(36.0, 6.0)
+                .size(64.0, 74.0)
+                .rotate(0.36)
+                .linear_gradient(
+                    std::f32::consts::PI * 0.85,
+                    [
+                        (0.0, hex(0x70d6ff).alpha(0.22)),
+                        (1.0, Color::BLACK.alpha(0.16)),
+                    ],
+                )
+                .a11y_hidden(),
+        )
+        .child(el().w_full().h_full().center().child(content))
+}
+
+fn thumbnail_option(
+    key: &str,
+    label: &str,
+    selected: bool,
+    tile: El,
+    on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
+    ui: &Ui,
+) -> El {
+    let p = ui.p;
+    col()
+        .key(key.to_owned())
+        .role("radio")
+        .label(label.to_owned())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .items_center()
+        .gap(6.0)
+        .on_press_tx(on_press)
+        .child(
+            el().padding(2.0)
+                .radius(12.0)
+                .continuous_corners()
+                .border(
+                    2.0,
+                    if selected {
+                        p.strong
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .child(tile),
+        )
+        .child(
+            font_text(
+                label,
+                12.0,
+                if selected { SEMIBOLD } else { 400.0 },
+                if selected { p.strong } else { p.muted },
+                ui,
+            )
+            .a11y_hidden(),
+        )
 }
 
 /// One choice in a dropdown menu.
@@ -721,36 +836,24 @@ impl Workspace {
                 active_panel,
                 Some(WorkspacePanel::ResourceHistory | WorkspacePanel::SyncTrace)
             );
-        let mut sidebar = col()
-            .key("sidebar")
-            .w(SIDEBAR_WIDTH)
-            .h_full()
-            .min_h(0.0)
-            .fill(p.sidebar)
-            .child(
-                col()
-                    .role("tablist")
-                    .label("Pages")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .px(9.0)
-                    .pt(16.0)
-                    .pb(24.0)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(self.sidebar_sections(
-                        active_panel,
-                        settings_open,
-                        tools_open,
-                        in_tab,
-                        ui,
-                    ))
-                    .scroll_bar(&ui.k),
-            );
+        let mut inner = col().w_full().grow(1.0).min_h(0.0).child(
+            col()
+                .role("tablist")
+                .label("Pages")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .px(9.0)
+                .pt(16.0)
+                .pb(24.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(self.sidebar_sections(active_panel, settings_open, tools_open, in_tab, ui))
+                .scroll_bar(&ui.k),
+        );
         if self.updates.show_pill() {
-            sidebar = sidebar
+            inner = inner
                 .child(rule(p))
                 .child(
                     col()
@@ -765,6 +868,20 @@ impl Workspace {
                             layer,
                         )),
                 );
+        }
+        let mut sidebar = col()
+            .key("sidebar")
+            .w(SIDEBAR_WIDTH)
+            .h_full()
+            .min_h(0.0)
+            .fill(p.sidebar);
+        if let Some(material) = system_material_for(ui.surface) {
+            if let Some(tint) = chrome_overlay_tint(ui) {
+                inner = inner.fill(tint);
+            }
+            sidebar = sidebar.system_material(material).child(inner);
+        } else {
+            sidebar = sidebar.child(inner);
         }
         sidebar
     }
@@ -918,6 +1035,15 @@ impl Workspace {
                 None,
                 in_tab && self.tab == Tab::Traffic,
                 ui,
+            ))
+            .child(sidebar_action(
+                "settings",
+                "Settings",
+                &icons::SETTINGS,
+                self.settings_open,
+                self.busy,
+                |s: &mut Workspace| s.open_settings(),
+                ui,
             ));
 
         content.child(global)
@@ -954,16 +1080,13 @@ impl Workspace {
         if let Some(image) = &self.app_icon {
             logo = logo.pixels(image.pixels());
         }
-        let mut toolbar = row()
-            .key("toolbar")
+        let mut toolbar_row = row()
             .w_full()
-            .h(TOOLBAR_HEIGHT)
             .pl(if inset > 0.0 { inset + 12.0 } else { 18.0 })
             .pr(18.0)
             .gap(10.0)
             .window_drag()
             .center_y()
-            .fill(p.toolbar)
             .child(logo)
             .child(font_text("scimtest", 13.5, SEMIBOLD, p.topbar_fg, ui))
             .child(el().grow(1.0))
@@ -983,7 +1106,7 @@ impl Workspace {
             );
         if signed_in {
             let login_label = format!("Signed in as @{}", self.tunnel_snapshot.github_login);
-            toolbar = toolbar
+            toolbar_row = toolbar_row
                 .child(
                     row()
                         .key("account-settings")
@@ -1015,7 +1138,27 @@ impl Workspace {
                         .key("sign-out"),
                 );
         }
-        toolbar
+        if let Some(material) = system_material_for(ui.surface) {
+            let mut inner = col()
+                .w_full()
+                .h_full()
+                .window_drag()
+                .child(toolbar_row.h(TOOLBAR_HEIGHT - 1.0))
+                .child(rule(p));
+            if let Some(tint) = chrome_overlay_tint(ui) {
+                inner = inner.fill(tint);
+            }
+            col()
+                .key("toolbar")
+                .w_full()
+                .h(TOOLBAR_HEIGHT)
+                .window_drag()
+                .fill(p.toolbar)
+                .system_material(material)
+                .child(inner)
+        } else {
+            toolbar_row.key("toolbar").h(TOOLBAR_HEIGHT).fill(p.toolbar)
+        }
     }
 
     fn fault_banner(&self, ui: &Ui) -> Option<El> {
@@ -1494,14 +1637,16 @@ impl Workspace {
             .unwrap_or_else(|| self.api_url.clone());
 
         let mut bar = row()
-            .key("status-bar")
             .w_full()
-            .min_h(34.0)
+            .min_h(if ui.surface == SurfaceStyle::Flat {
+                34.0
+            } else {
+                33.0
+            })
             .px(24.0)
             .py(7.0)
             .gap(12.0)
             .center_y()
-            .fill(p.toolbar)
             .child(
                 row()
                     .gap(6.0)
@@ -1646,7 +1791,254 @@ impl Workspace {
                     .key("copy-idp-base"),
             );
 
-        bar.child(meta)
+        let bar = bar.child(meta);
+        if let Some(material) = system_material_for(ui.surface) {
+            let mut inner = col().w_full().child(rule(p)).child(bar);
+            if let Some(tint) = chrome_overlay_tint(ui) {
+                inner = inner.fill(tint);
+            }
+            col()
+                .key("status-bar")
+                .w_full()
+                .fill(p.toolbar)
+                .system_material(material)
+                .child(inner)
+        } else {
+            bar.key("status-bar").fill(p.toolbar)
+        }
+    }
+
+    fn settings_dialog(&self, ui: &Ui, layer: &mut Vec<El>) {
+        let p = ui.p;
+        let k = &ui.k;
+
+        let scheme_row = row()
+            .role("radiogroup")
+            .label("Color scheme")
+            .gap(10.0)
+            .child(thumbnail_option(
+                "settings-scheme-auto",
+                "Auto",
+                self.color_scheme == ColorScheme::System,
+                wallpaper_tile(icon(&icons::PREVIEW_AUTO, 54.0).a11y_hidden()),
+                |s, tx| s.set_color_scheme(ColorScheme::System, tx),
+                ui,
+            ))
+            .child(thumbnail_option(
+                "settings-scheme-light",
+                "Light",
+                self.color_scheme == ColorScheme::Light,
+                wallpaper_tile(icon(&icons::PREVIEW_LIGHT, 54.0).a11y_hidden()),
+                |s, tx| s.set_color_scheme(ColorScheme::Light, tx),
+                ui,
+            ))
+            .child(thumbnail_option(
+                "settings-scheme-dark",
+                "Dark",
+                self.color_scheme == ColorScheme::Dark,
+                wallpaper_tile(icon(&icons::PREVIEW_DARK, 54.0).a11y_hidden()),
+                |s, tx| s.set_color_scheme(ColorScheme::Dark, tx),
+                ui,
+            ));
+
+        let surface_row = row()
+            .role("radiogroup")
+            .label("Interface style")
+            .gap(10.0)
+            .child(thumbnail_option(
+                "settings-surface-classic",
+                "Classic",
+                self.surface_style == SurfaceStyle::Flat,
+                wallpaper_tile(el().size(30.0, 30.0).radius(15.0).fill(p.card).shadow(
+                    2.0,
+                    6.0,
+                    Color::BLACK.alpha(0.18),
+                )),
+                |s, tx| s.set_surface_style(SurfaceStyle::Flat, tx),
+                ui,
+            ))
+            .child(thumbnail_option(
+                "settings-surface-vibrancy",
+                "Vibrancy",
+                self.surface_style == SurfaceStyle::Vibrancy,
+                wallpaper_tile(
+                    el().size(30.0, 30.0)
+                        .radius(15.0)
+                        .backdrop_blur(4.0)
+                        .fill(p.sidebar.alpha(0.68))
+                        .border(0.75, Color::WHITE.alpha(0.32)),
+                ),
+                |s, tx| s.set_surface_style(SurfaceStyle::Vibrancy, tx),
+                ui,
+            ))
+            .child(thumbnail_option(
+                "settings-surface-glass",
+                "Glass",
+                self.surface_style == SurfaceStyle::Glass,
+                wallpaper_tile(
+                    el().size(30.0, 30.0)
+                        .radius(15.0)
+                        .backdrop_blur(1.5)
+                        .fill(Color::WHITE.alpha(0.28))
+                        .border(1.0, Color::WHITE.alpha(0.70))
+                        .shadow(2.0, 6.0, Color::BLACK.alpha(0.18)),
+                ),
+                |s, tx| s.set_surface_style(SurfaceStyle::Glass, tx),
+                ui,
+            ));
+
+        let appearance_card = col()
+            .w_full()
+            .radius(12.0)
+            .continuous_corners()
+            .fill(p.soft)
+            .border(1.0, p.line)
+            .child(
+                row()
+                    .w_full()
+                    .px(16.0)
+                    .py(16.0)
+                    .gap(14.0)
+                    .items_start()
+                    .child(
+                        col()
+                            .gap(10.0)
+                            .child(font_text("Color scheme", 12.5, MEDIUM, p.muted, ui))
+                            .child(scheme_row),
+                    )
+                    .child(el().w(1.0).h(102.0).fill(p.line_soft).a11y_hidden())
+                    .child(
+                        col()
+                            .gap(10.0)
+                            .child(font_text("Interface style", 12.5, MEDIUM, p.muted, ui))
+                            .child(surface_row),
+                    ),
+            )
+            .child(rule(p))
+            .child(
+                row()
+                    .w_full()
+                    .px(16.0)
+                    .py(12.0)
+                    .center_y()
+                    .child(font_text("Tint with theme", 13.0, MEDIUM, p.strong, ui))
+                    .child(el().grow(1.0))
+                    .child(
+                        Switch::new(self.tint_with_theme)
+                            .label("Tint with theme")
+                            .hide_label()
+                            .on_toggle_tx(|s: &mut Workspace, tx| s.toggle_tint_with_theme(tx))
+                            .build(k)
+                            .key("settings-tint"),
+                    ),
+            );
+
+        let mut theme_row = row().role("radiogroup").label("Theme").w_full().gap(8.0);
+        for preset in ThemePreset::ALL {
+            let selected = self.theme_preset == preset;
+            let (canvas, accent) = preset.swatch(ui.dark);
+            theme_row = theme_row.child(
+                row()
+                    .key(format!("settings-theme-{}", preset.as_str()))
+                    .role("radio")
+                    .label(preset.label())
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(9.0)
+                    .continuous_corners()
+                    .fill(p.card)
+                    .border(
+                        if selected { 2.0 } else { 1.0 },
+                        if selected { p.strong } else { p.line },
+                    )
+                    .hover(p.fill_subtle)
+                    .on_press_tx(move |s: &mut Workspace, tx| s.set_theme_preset(preset, tx))
+                    .child(
+                        el().size(18.0, 18.0)
+                            .radius(9.0)
+                            .fill(canvas)
+                            .border(1.0, p.line_strong)
+                            .center()
+                            .a11y_hidden()
+                            .child(el().size(8.0, 8.0).radius(4.0).fill(accent)),
+                    )
+                    .child(
+                        font_text(
+                            preset.label(),
+                            12.5,
+                            if selected { SEMIBOLD } else { MEDIUM },
+                            if selected { p.strong } else { p.text },
+                            ui,
+                        )
+                        .truncate()
+                        .a11y_hidden(),
+                    ),
+            );
+        }
+
+        let body = col()
+            .key("settings-body")
+            .w_full()
+            .px(20.0)
+            .py(18.0)
+            .gap(16.0)
+            .child(
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(font_text("Appearance", 13.5, SEMIBOLD, p.strong, ui))
+                    .child(appearance_card),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(font_text("Theme", 13.5, SEMIBOLD, p.strong, ui))
+                    .child(
+                        col()
+                            .w_full()
+                            .px(14.0)
+                            .py(12.0)
+                            .radius(12.0)
+                            .continuous_corners()
+                            .fill(p.soft)
+                            .border(1.0, p.line)
+                            .child(theme_row),
+                    ),
+            );
+
+        let footer = row()
+            .key("settings-actions")
+            .w_full()
+            .px(20.0)
+            .py(14.0)
+            .justify_end()
+            .child(
+                Button::new("Done")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(|s: &mut Workspace| s.close_settings())
+                    .build(k)
+                    .key("settings-done")
+                    .default_button(),
+            );
+
+        Dialog::new("settings", "Settings")
+            .open(self.settings_open)
+            .description("Customize how scimtest looks on your desktop.")
+            .width(700.0)
+            .fit()
+            .on_close(|s: &mut Workspace| s.close_settings())
+            .child(rule(p))
+            .child(body)
+            .child(rule(p))
+            .child(footer)
+            .build(k, layer);
     }
 }
 
@@ -1740,7 +2132,23 @@ fn history_list(entries: &[OperationLog], expanded: &BTreeSet<usize>, ui: &Ui) -
 }
 
 pub fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    let ui = Ui::new(cx.system_dark());
+    let dark = match s.color_scheme {
+        ColorScheme::System => cx.system_dark(),
+        ColorScheme::Light => false,
+        ColorScheme::Dark => true,
+    };
+    let mut ui = Ui::with_appearance(
+        dark,
+        AppearancePreferences {
+            color_scheme: s.color_scheme,
+            surface: s.surface_style,
+            theme: s.theme_preset,
+            tint_with_theme: s.tint_with_theme,
+        },
+    );
+    if cx.system_reduced_transparency() {
+        ui.k.metrics.popup_backdrop = None;
+    }
     let p = ui.p;
     let mut layer = Vec::new();
     let inset = cx.titlebar_inset();
@@ -1773,29 +2181,56 @@ pub fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 .child(s.page(&ui, &mut layer).grow(1.0).min_h(0.0));
         }
 
-        col()
-            .key("workspace")
-            .w_full()
-            .h_full()
-            .fill(p.canvas)
-            .child(s.toolbar(&ui, inset, &mut layer))
-            .child(rule(p))
-            .child(
-                row()
-                    .key("main")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .child(s.sidebar(&ui, &mut layer))
-                    .child(vertical_rule(p))
-                    .child(page),
-            )
-            .child(rule(p))
-            .child(s.status_bar(&ui))
+        if ui.surface == SurfaceStyle::Flat {
+            col()
+                .key("workspace")
+                .w_full()
+                .h_full()
+                .fill(p.canvas)
+                .child(s.toolbar(&ui, inset, &mut layer))
+                .child(rule(p))
+                .child(
+                    row()
+                        .key("main")
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .child(s.sidebar(&ui, &mut layer))
+                        .child(vertical_rule(p))
+                        .child(page),
+                )
+                .child(rule(p))
+                .child(s.status_bar(&ui))
+        } else {
+            let page_shell = row()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .fill(p.canvas)
+                .child(vertical_rule(p))
+                .child(page);
+            col()
+                .key("workspace")
+                .w_full()
+                .h_full()
+                .child(s.toolbar(&ui, inset, &mut layer))
+                .child(
+                    row()
+                        .key("main")
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .child(s.sidebar(&ui, &mut layer))
+                        .child(page_shell),
+                )
+                .child(s.status_bar(&ui))
+        }
     };
     if !s.is_in_shell_editor() {
         s.editor(&ui, &mut layer);
     }
     s.discard_confirmation(&ui, &mut layer);
+    s.settings_dialog(&ui, &mut layer);
     rune_kit::root(body.font(ui.k.ty.ui).color(p.text), layer)
 }
