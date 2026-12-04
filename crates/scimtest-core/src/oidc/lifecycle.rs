@@ -20,12 +20,24 @@ pub struct JoinerInput {
     pub username: String,
     pub group_ids: Vec<String>,
 }
+impl JoinerInput {
+    pub const FIELDS: &[&str] = &[
+        "given_name",
+        "family_name",
+        "email",
+        "username",
+        "group_ids",
+    ];
+}
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MoverInput {
     pub user_id: String,
     pub add_group_ids: Vec<String>,
     pub remove_group_ids: Vec<String>,
+}
+impl MoverInput {
+    pub const FIELDS: &[&str] = &["user_id", "add_group_ids", "remove_group_ids"];
 }
 #[derive(Clone, Serialize)]
 pub struct LifecycleRun {

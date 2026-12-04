@@ -35,9 +35,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-pub use authorize::Authorization;
+pub use authorize::{AUTHN_STRENGTHS, Authorization};
 pub use claims::{discovery, object_id};
-pub use faults::Faults;
+pub use faults::{Faults, SAML_STATUS_FAULTS, TAMPER_FAULTS};
 pub type Parameters = HashMap<String, String>;
 
 #[derive(Debug)]

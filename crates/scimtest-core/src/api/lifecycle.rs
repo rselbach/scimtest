@@ -85,8 +85,11 @@ pub(super) async fn mover(
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Leaver {
+pub(super) struct Leaver {
     user_id: String,
+}
+impl Leaver {
+    pub(super) const FIELDS: &[&str] = &["user_id"];
 }
 pub(super) async fn leaver(
     State(state): State<ApiState>,

@@ -2,6 +2,8 @@ use super::claims::{MFA_CONTEXTS, PASSWORD_CONTEXTS};
 use super::*;
 use url::Url;
 
+pub const AUTHN_STRENGTHS: &[&str] = &["password", "mfa"];
+
 pub(super) const MAX_OIDC_PARAM_LENGTH: usize = 2048;
 const MAX_AUTH_CODES: usize = 1000;
 
@@ -148,7 +150,10 @@ impl Request {
             _ => {
                 return Err(ProtocolError::new(
                     "invalid_request",
-                    "authn_strength must be one of password, mfa",
+                    &format!(
+                        "authn_strength must be one of {}",
+                        AUTHN_STRENGTHS.join(", ")
+                    ),
                 ));
             }
         };

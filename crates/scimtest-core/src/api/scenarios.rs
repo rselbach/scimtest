@@ -18,9 +18,12 @@ pub(super) async fn get(
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Input {
+pub(super) struct Input {
     preset_id: String,
     count: Option<Value>,
+}
+impl Input {
+    pub(super) const FIELDS: &[&str] = &["preset_id", "count"];
 }
 pub(super) async fn arm(
     State(state): State<ApiState>,

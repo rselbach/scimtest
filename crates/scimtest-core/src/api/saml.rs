@@ -265,11 +265,16 @@ async fn slo(
         }
     }).await
 }
+pub(super) const SAML_LOGOUT_BINDINGS: &[&str] = &["redirect", "post"];
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct LogoutInput {
+pub(super) struct LogoutInput {
     session_id: String,
     binding: String,
+}
+impl LogoutInput {
+    pub(super) const FIELDS: &[&str] = &["session_id", "binding"];
 }
 pub(super) async fn logout(
     State(state): State<ApiState>,
@@ -312,7 +317,7 @@ pub(super) async fn logouts(
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct SignIn {
+pub(super) struct SignIn {
     user_id: String,
     login_identifier: String,
     relay_state: String,
@@ -321,6 +326,18 @@ struct SignIn {
     signature: String,
     redirect_query: String,
     authn_strength: String,
+}
+impl SignIn {
+    pub(super) const FIELDS: &[&str] = &[
+        "user_id",
+        "login_identifier",
+        "relay_state",
+        "saml_request",
+        "sig_alg",
+        "signature",
+        "redirect_query",
+        "authn_strength",
+    ];
 }
 pub(super) async fn sign_in(
     State(state): State<ApiState>,

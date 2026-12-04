@@ -12,6 +12,16 @@ pub struct PlaygroundInput {
     pub refresh_scope: String,
 }
 
+impl PlaygroundInput {
+    pub const FIELDS: &[&str] = &[
+        "user_id",
+        "login_identifier",
+        "faults",
+        "refresh",
+        "refresh_scope",
+    ];
+}
+
 pub async fn playground(
     store: Store,
     id: String,

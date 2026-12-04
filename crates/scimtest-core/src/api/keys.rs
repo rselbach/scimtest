@@ -23,9 +23,13 @@ pub(super) async fn signing_keys(
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Rotate {
+pub(super) struct Rotate {
     grace_period: String,
     certificate_validity: String,
+}
+
+impl Rotate {
+    pub(super) const FIELDS: &[&str] = &["grace_period", "certificate_validity"];
 }
 
 pub(super) async fn rotate_key(
