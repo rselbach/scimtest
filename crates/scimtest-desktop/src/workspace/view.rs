@@ -6,7 +6,7 @@ use rune::{
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Menu, MenuItem,
-    ScrollBar, Switch,
+    Placement, ScrollBar, Switch,
 };
 use scimtest_core::model::{Directory, OperationLog};
 
@@ -1049,6 +1049,116 @@ impl Workspace {
         content.child(global)
     }
 
+    /// Primary application menu button shown in the toolbar on platforms without a native menu bar.
+    pub(super) fn app_menu_button(&self, in_workspace: bool, ui: &Ui, layer: &mut Vec<El>) -> El {
+        const APP_MENU_KEY: &str = "app-menu";
+        let open = self.open_menu.as_deref() == Some(APP_MENU_KEY);
+        let trigger = IconButton::new(&icons::MENU)
+            .variant(IconButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .label("Menu")
+            .expanded(open)
+            .on_press(|s: &mut Workspace| {
+                s.update_popover_open = false;
+                s.open_menu = if s.open_menu.as_deref() == Some(APP_MENU_KEY) {
+                    None
+                } else {
+                    Some(APP_MENU_KEY.to_owned())
+                };
+            })
+            .build(&ui.k)
+            .key(APP_MENU_KEY);
+        let mut menu = Menu::new("app-menu-popup")
+            .label("Application menu")
+            .trigger(trigger)
+            .open(open)
+            .placement(Placement::BottomEnd)
+            .min_width(220.0)
+            .on_close(|s: &mut Workspace| s.open_menu = None);
+        if in_workspace {
+            menu = menu
+                .item(
+                    MenuItem::new("Refresh")
+                        .key("app-menu-refresh")
+                        .shortcut("Ctrl+R")
+                        .disabled(self.busy)
+                        .on_select(|s: &mut Workspace| {
+                            s.open_menu = None;
+                            s.refresh();
+                        }),
+                )
+                .item(
+                    MenuItem::new("Search Directory")
+                        .key("app-menu-search")
+                        .shortcut("Ctrl+F")
+                        .disabled(self.busy)
+                        .on_select(|s: &mut Workspace| {
+                            s.open_menu = None;
+                            s.focus_search();
+                        }),
+                )
+                .separator()
+                .item(
+                    MenuItem::new("Settings…")
+                        .key("app-menu-settings")
+                        .shortcut("Ctrl+,")
+                        .disabled(self.busy)
+                        .on_select(|s: &mut Workspace| {
+                            s.open_menu = None;
+                            s.open_settings();
+                        }),
+                )
+                .separator();
+        }
+        if self.updates.available() {
+            menu = menu.item(
+                MenuItem::new(self.updates.menu_label())
+                    .key("app-menu-update")
+                    .disabled(self.busy)
+                    .on_select(|s: &mut Workspace| {
+                        s.open_menu = None;
+                        s.update_action();
+                    }),
+            );
+        }
+        menu.item(
+            MenuItem::new("What's New in scimtest")
+                .key("app-menu-release-notes")
+                .on_select_tx(|s: &mut Workspace, tx: &mut Tx| {
+                    s.open_menu = None;
+                    crate::menus::show_release_notes(s, tx);
+                }),
+        )
+        .item(
+            MenuItem::new("scimtest Help")
+                .key("app-menu-help")
+                .shortcut("Ctrl+Shift+/")
+                .on_select_tx(|s: &mut Workspace, tx: &mut Tx| {
+                    s.open_menu = None;
+                    crate::menus::open_help(s, tx);
+                }),
+        )
+        .item(
+            MenuItem::new("About scimtest")
+                .key("app-menu-about")
+                .on_select_tx(|s: &mut Workspace, tx: &mut Tx| {
+                    s.open_menu = None;
+                    crate::menus::show_about(s, tx);
+                }),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Quit scimtest")
+                .key("app-menu-quit")
+                .shortcut("Ctrl+Q")
+                .on_select_tx(|s: &mut Workspace, tx: &mut Tx| {
+                    s.open_menu = None;
+                    tx.quit();
+                }),
+        )
+        .build(&ui.k, layer)
+    }
+
     /// The window's titlebar (`52pt`): `inset` clears the macOS window buttons at its leading edge.
     fn toolbar(&self, ui: &Ui, inset: f32, layer: &mut Vec<El>) -> El {
         let p = ui.p;
@@ -1137,6 +1247,9 @@ impl Workspace {
                         .build(k)
                         .key("sign-out"),
                 );
+        }
+        if !cfg!(target_os = "macos") {
+            toolbar_row = toolbar_row.child(self.app_menu_button(true, ui, layer));
         }
         if let Some(material) = system_material_for(ui.surface) {
             let mut inner = col()

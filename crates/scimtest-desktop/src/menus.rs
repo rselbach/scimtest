@@ -26,14 +26,19 @@ fn item(
     }
 }
 
-fn help(_: &mut Workspace, tx: &mut Tx) {
+pub(crate) fn open_help(_: &mut Workspace, tx: &mut Tx) {
     if let Err(error) = tx.open_url(HELP_URL) {
         eprintln!("Open help: {error}");
     }
 }
 
-fn release_notes(s: &mut Workspace, _: &mut Tx) {
+pub(crate) fn show_release_notes(s: &mut Workspace, _: &mut Tx) {
     let (title, body) = crate::information::release_notes();
+    crate::information::show_message(s.shell.as_ref(), title, body);
+}
+
+pub(crate) fn show_about(s: &mut Workspace, _: &mut Tx) {
+    let (title, body) = crate::information::about();
     crate::information::show_message(s.shell.as_ref(), title, body);
 }
 
@@ -45,7 +50,7 @@ pub fn items(update_label: Option<String>) -> Vec<MenuItem<Workspace>> {
         item("Refresh", |s, _| s.refresh(), "super+r").menu("View"),
         item("Search Directory", |s, _| s.focus_search(), "super+f").menu("View"),
         MenuItem::new("Zoom", |_, tx| tx.toggle_maximized()).menu("Window"),
-        MenuItem::new("What's New in scimtest", release_notes).menu("Help"),
+        MenuItem::new("What's New in scimtest", show_release_notes).menu("Help"),
     ];
     if let Some(label) = update_label {
         items.push(
@@ -56,7 +61,7 @@ pub fn items(update_label: Option<String>) -> Vec<MenuItem<Workspace>> {
     }
     items.extend([
         MenuItem::separator().menu("Help"),
-        item("scimtest Help", help, "super+shift+slash").menu("Help"),
+        item("scimtest Help", open_help, "super+shift+slash").menu("Help"),
     ]);
     items
 }
@@ -93,7 +98,7 @@ pub fn on_key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
     } else if matches("mod+f") {
         s.focus_search();
     } else if matches("mod+shift+/") {
-        help(s, tx);
+        open_help(s, tx);
     } else {
         return false;
     }

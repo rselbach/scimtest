@@ -105,6 +105,9 @@ impl Workspace {
                 layer,
             ));
         }
+        if !cfg!(target_os = "macos") {
+            topbar = topbar.child(self.app_menu_button(false, ui, layer));
+        }
 
         let mark = el()
             .key("desktop-auth-mark")

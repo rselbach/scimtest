@@ -357,3 +357,45 @@ fn settings_dialog_updates_appearance_and_surface_without_toolbar_controls() {
     fixture.click("settings-done");
     assert!(!fixture.state().settings_open);
 }
+
+#[test]
+fn toolbar_app_menu_only_appears_off_macos_and_runs_actions() {
+    #[cfg(target_os = "macos")]
+    {
+        let fixture = Fixture::new();
+        assert!(!fixture.has("app-menu"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut fixture = Fixture::new();
+        assert!(fixture.has("app-menu"));
+        fixture.click("app-menu");
+        assert_eq!(fixture.state().open_menu.as_deref(), Some("app-menu"));
+        for key in [
+            "app-menu-refresh",
+            "app-menu-search",
+            "app-menu-settings",
+            "app-menu-release-notes",
+            "app-menu-help",
+            "app-menu-about",
+            "app-menu-quit",
+        ] {
+            assert!(fixture.has(key), "missing toolbar menu item {key}");
+        }
+        fixture.click("app-menu-settings");
+        assert!(fixture.state().open_menu.is_none());
+        assert!(fixture.state().settings_open);
+        fixture.click("settings-done");
+        assert!(!fixture.state().settings_open);
+
+        fixture.click("app-menu");
+        fixture.click("app-menu-search");
+        assert!(fixture.state().open_menu.is_none());
+        fixture.type_text("britta");
+        assert_eq!(fixture.state().search.text, "britta");
+
+        fixture.click("app-menu");
+        fixture.click("app-menu-about");
+        assert!(fixture.state().open_menu.is_none());
+    }
+}

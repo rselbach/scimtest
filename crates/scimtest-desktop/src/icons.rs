@@ -97,6 +97,11 @@ pub static CLOSE: Icon = Icon {
     view: 16.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>"#,
 };
+pub static MENU: Icon = Icon {
+    name: "scimtest-menu",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>"#,
+};
 pub static SETTINGS: Icon = Icon {
     name: "scimtest-settings",
     view: 16.0,
