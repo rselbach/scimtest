@@ -2000,33 +2000,36 @@ impl Workspace {
                 ui,
             ));
 
+        let mut appearance_top = row()
+            .w_full()
+            .px(16.0)
+            .py(16.0)
+            .gap(14.0)
+            .items_start()
+            .child(
+                col()
+                    .gap(10.0)
+                    .child(font_text("Color scheme", 12.5, MEDIUM, p.muted, ui))
+                    .child(scheme_row),
+            );
+        if cfg!(target_os = "macos") {
+            appearance_top = appearance_top
+                .child(el().w(1.0).h(102.0).fill(p.line_soft).a11y_hidden())
+                .child(
+                    col()
+                        .gap(10.0)
+                        .child(font_text("Interface style", 12.5, MEDIUM, p.muted, ui))
+                        .child(surface_row),
+                );
+        }
+
         let appearance_card = col()
             .w_full()
             .radius(12.0)
             .continuous_corners()
             .fill(p.soft)
             .border(1.0, p.line)
-            .child(
-                row()
-                    .w_full()
-                    .px(16.0)
-                    .py(16.0)
-                    .gap(14.0)
-                    .items_start()
-                    .child(
-                        col()
-                            .gap(10.0)
-                            .child(font_text("Color scheme", 12.5, MEDIUM, p.muted, ui))
-                            .child(scheme_row),
-                    )
-                    .child(el().w(1.0).h(102.0).fill(p.line_soft).a11y_hidden())
-                    .child(
-                        col()
-                            .gap(10.0)
-                            .child(font_text("Interface style", 12.5, MEDIUM, p.muted, ui))
-                            .child(surface_row),
-                    ),
-            )
+            .child(appearance_top)
             .child(rule(p))
             .child(
                 row()
@@ -2144,7 +2147,11 @@ impl Workspace {
         Dialog::new("settings", "Settings")
             .open(self.settings_open)
             .description("Customize how scimtest looks on your desktop.")
-            .width(700.0)
+            .width(if cfg!(target_os = "macos") {
+                700.0
+            } else {
+                560.0
+            })
             .fit()
             .on_close(|s: &mut Workspace| s.close_settings())
             .child(rule(p))
@@ -2254,7 +2261,11 @@ pub fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         dark,
         AppearancePreferences {
             color_scheme: s.color_scheme,
-            surface: s.surface_style,
+            surface: if cfg!(target_os = "macos") {
+                s.surface_style
+            } else {
+                SurfaceStyle::Flat
+            },
             theme: s.theme_preset,
             tint_with_theme: s.tint_with_theme,
         },

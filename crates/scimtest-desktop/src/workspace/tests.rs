@@ -341,11 +341,20 @@ fn settings_dialog_updates_appearance_and_surface_without_toolbar_controls() {
     assert!(fixture.has("settings-dialog"));
     fixture.click("settings-scheme-light");
     assert_eq!(fixture.state().color_scheme, rune::ColorScheme::Light);
-    fixture.click("settings-surface-glass");
-    assert_eq!(
-        fixture.state().surface_style,
-        crate::theme::SurfaceStyle::Glass
-    );
+    #[cfg(target_os = "macos")]
+    {
+        fixture.click("settings-surface-glass");
+        assert_eq!(
+            fixture.state().surface_style,
+            crate::theme::SurfaceStyle::Glass
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(!fixture.has("settings-surface-classic"));
+        assert!(!fixture.has("settings-surface-vibrancy"));
+        assert!(!fixture.has("settings-surface-glass"));
+    }
     assert!(fixture.state().tint_with_theme);
     fixture.click("settings-tint");
     assert!(!fixture.state().tint_with_theme);
