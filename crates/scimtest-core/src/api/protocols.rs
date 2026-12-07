@@ -280,7 +280,7 @@ async fn device_verification_page(
     let body = format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>Device Verification · scimtest</title>
 <style>body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#111215;color:#e5e7eb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;}}.card{{background:#181a1f;border:1px solid #2b2f38;border-radius:12px;padding:28px 32px;max-width:460px;}}code{{background:#232730;padding:4px 8px;border-radius:6px;font-size:18px;letter-spacing:1.5px;}}</style></head>
-<body><div class="card"><h2>Device Verification ({slug})</h2><p>User code: <code>{safe_code}</code></p><p>Approve, deny, or throttle this device request directly from the <strong>Protocols 2026 → Device Flow</strong> card in scimtest Desktop.</p></div></body></html>"#
+<body><div class="card"><h2>Device Verification ({slug})</h2><p>User code: <code>{safe_code}</code></p><p>Approve, deny, or throttle this device request directly from the <strong>Modern Auth → Device Flow</strong> card in scimtest Desktop.</p></div></body></html>"#
     );
     (
         StatusCode::OK,

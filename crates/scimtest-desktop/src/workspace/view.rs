@@ -10,7 +10,7 @@ use rune_kit::{
 };
 use scimtest_core::model::{Directory, OperationLog};
 
-use super::{Editor, Tab, Workspace, WorkspacePanel};
+use super::{Editor, SidebarMode, Tab, Workspace, WorkspacePanel, phase4::AssuranceSubtab};
 use crate::{
     icons,
     theme::{
@@ -681,39 +681,36 @@ fn sidebar_count_badge(count: usize, dirty: usize, selected: bool, ui: &Ui) -> E
         .fill(bg)
 }
 
-fn section_heading(label: impl Into<String>, ui: &Ui) -> El {
-    font_text(label, 11.0, SEMIBOLD, ui.p.muted, ui)
-        .px(9.0)
-        .py(5.0)
-        .truncate()
+struct ContextRowSpec {
+    key: String,
+    role: &'static str,
+    label: String,
+    badge: Option<El>,
+    selected: bool,
 }
 
-/// A sidebar button that is not a page tab, laid out like a navigation item.
-fn sidebar_action(
-    key: &'static str,
-    label: &'static str,
-    glyph: &'static Icon,
-    selected: bool,
+fn context_row(
+    spec: ContextRowSpec,
     disabled: bool,
     action: impl Fn(&mut Workspace) + 'static,
     ui: &Ui,
 ) -> El {
     let p = ui.p;
     let mut item = row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .checked(selected)
+        .key(spec.key)
+        .role(spec.role)
+        .label(spec.label.clone())
+        .checked(spec.selected)
         .focusable(!disabled)
         .disabled(disabled)
         .w_full()
         .min_h(30.0)
         .px(9.0)
         .py(5.0)
-        .gap(9.0)
+        .gap(6.0)
         .center_y()
         .radius(6.0)
-        .fill(if selected {
+        .fill(if spec.selected {
             p.selected
         } else {
             Color::TRANSPARENT
@@ -723,27 +720,98 @@ fn sidebar_action(
         } else {
             Cursor::Pointer
         })
-        .child(icon(glyph, 16.0).color(if selected { p.accent } else { p.muted }))
         .child(
             font_text(
-                label,
+                spec.label,
                 13.0,
-                if selected { SEMIBOLD } else { 400.0 },
-                if selected { p.strong } else { p.text },
+                if spec.selected { SEMIBOLD } else { 400.0 },
+                if spec.selected { p.strong } else { p.text },
                 ui,
             )
             .grow(1.0)
             .truncate(),
         );
-    if !selected && !disabled {
+    if !spec.selected && !disabled {
+        item = item.hover(p.fill_subtle);
+    }
+    if let Some(badge) = spec.badge {
+        item = item.child(badge);
+    }
+    if disabled {
+        item.dim(0.5)
+    } else {
+        item.on_press(action)
+    }
+}
+
+struct RailButtonSpec {
+    key: &'static str,
+    role: &'static str,
+    tooltip: String,
+    glyph: &'static Icon,
+    active: bool,
+    status_dot: Option<Color>,
+}
+
+fn rail_button(
+    spec: RailButtonSpec,
+    disabled: bool,
+    action: impl Fn(&mut Workspace) + 'static,
+    ui: &Ui,
+) -> El {
+    let p = ui.p;
+    let mut item =
+        el().key(spec.key)
+            .role(spec.role)
+            .label(spec.tooltip.clone())
+            .help(spec.tooltip)
+            .checked(spec.active)
+            .focusable(!disabled)
+            .disabled(disabled)
+            .size(32.0, 32.0)
+            .radius(7.0)
+            .fill(if spec.active {
+                p.selected
+            } else {
+                Color::TRANSPARENT
+            })
+            .cursor(if disabled {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
+            .child(
+                el().w_full().h_full().center().child(
+                    icon(spec.glyph, 16.0).color(if spec.active { p.accent } else { p.muted }),
+                ),
+            );
+    if let Some(dot_color) = spec.status_dot {
+        item = item.child(
+            el().absolute(22.0, 3.0)
+                .size(7.0, 7.0)
+                .radius(3.5)
+                .border(1.5, p.sidebar)
+                .fill(dot_color)
+                .a11y_hidden(),
+        );
+    }
+    if !spec.active && !disabled {
         item = item.hover(p.fill_subtle);
     }
     if disabled {
-        item = item.dim(0.5);
+        item.dim(0.5)
     } else {
-        item = item.on_press(action);
+        item.on_press(action)
     }
-    item
+}
+
+struct SidebarContext {
+    active_panel: Option<WorkspacePanel>,
+    settings_open: bool,
+    tools_open: bool,
+    in_tab: bool,
+    dir_counts: Option<(usize, usize, usize, usize)>,
+    armed: bool,
 }
 
 fn directory_counts(directory: &Directory) -> (usize, usize, usize, usize) {
@@ -766,63 +834,26 @@ fn directory_counts(directory: &Directory) -> (usize, usize, usize, usize) {
 }
 
 impl Workspace {
-    fn navigation_item(
+    fn context_nav_item(
         &self,
         tab: Tab,
         label: &'static str,
-        glyph: &'static Icon,
         badge: Option<El>,
         selected: bool,
         ui: &Ui,
     ) -> El {
-        let p = ui.p;
-        let mut item = row()
-            .key(format!("nav-{label}"))
-            .role("tab")
-            .label(label)
-            .checked(selected)
-            .focusable(!self.busy)
-            .disabled(self.busy)
-            .w_full()
-            .min_h(30.0)
-            .px(9.0)
-            .py(5.0)
-            .gap(9.0)
-            .center_y()
-            .radius(6.0)
-            .fill(if selected {
-                p.selected
-            } else {
-                Color::TRANSPARENT
-            })
-            .cursor(if self.busy {
-                Cursor::Default
-            } else {
-                Cursor::Pointer
-            })
-            .child(icon(glyph, 16.0).color(if selected { p.accent } else { p.muted }))
-            .child(
-                font_text(
-                    label,
-                    13.0,
-                    if selected { SEMIBOLD } else { 400.0 },
-                    if selected { p.strong } else { p.text },
-                    ui,
-                )
-                .grow(1.0)
-                .truncate(),
-            );
-        if !selected && !self.busy {
-            item = item.hover(p.fill_subtle);
-        }
-        if let Some(badge) = badge {
-            item = item.child(badge);
-        }
-        if self.busy {
-            item.dim(0.5)
-        } else {
-            item.on_press(move |s: &mut Workspace| s.show_tab(tab))
-        }
+        context_row(
+            ContextRowSpec {
+                key: format!("nav-{label}"),
+                role: "tab",
+                label: label.to_owned(),
+                badge,
+                selected,
+            },
+            self.busy,
+            move |s: &mut Workspace| s.show_tab(tab),
+            ui,
+        )
     }
 
     fn sidebar(&self, ui: &Ui, layer: &mut Vec<El>) -> El {
@@ -836,21 +867,303 @@ impl Workspace {
                 active_panel,
                 Some(WorkspacePanel::ResourceHistory | WorkspacePanel::SyncTrace)
             );
+        let agent_bridge_active = in_tab && self.tab == Tab::AgentBridge;
+        let env_selected = (in_tab && self.tab == Tab::Environments)
+            || (settings_open && self.directory().is_none());
+        let utility_active = agent_bridge_active || self.settings_open;
+
+        let dir_counts = self.directory().map(directory_counts);
+        let dir_dot = dir_counts
+            .is_some_and(|(_, dirty_users, _, dirty_groups)| dirty_users + dirty_groups > 0)
+            .then_some(p.warn);
+        let proto_dot =
+            (self.mock_scim.config.enabled || self.ldap_ui.status.running).then_some(p.success);
+        let armed = self.any_fault_armed();
+        let debug_dot = if armed {
+            Some(p.danger)
+        } else if !self.breakpoints.snapshot.paused.is_empty() || self.breakpoints.snapshot.enabled
+        {
+            Some(p.warn)
+        } else {
+            None
+        };
+        let tunnel_dot = self.tunnel_footer_badge().map(|(_, kind)| match kind {
+            "synced" => p.success,
+            "pending" => p.warn,
+            _ => p.danger,
+        });
+        let agent_dot = self.agent_bridge.snapshot.read_only_lock.then_some(p.warn);
+
+        let rail_tint = Color::BLACK.alpha(if ui.dark { 0.16 } else { 0.035 });
+        let rail = col()
+            .key("sidebar-rail")
+            .w(44.0)
+            .h_full()
+            .py(10.0)
+            .items_center()
+            .fill(rail_tint)
+            .child(
+                col()
+                    .gap(4.0)
+                    .items_center()
+                    .child(rail_button(
+                        RailButtonSpec {
+                            key: "rail-directory",
+                            role: "tab",
+                            tooltip: "Directory".into(),
+                            glyph: &icons::USERS,
+                            active: !utility_active && self.sidebar_mode == SidebarMode::Directory,
+                            status_dot: dir_dot,
+                        },
+                        self.busy,
+                        |s: &mut Workspace| s.select_sidebar_mode(SidebarMode::Directory),
+                        ui,
+                    ))
+                    .child(rail_button(
+                        RailButtonSpec {
+                            key: "rail-protocols",
+                            role: "tab",
+                            tooltip: if proto_dot.is_some() {
+                                "Protocols · Live"
+                            } else {
+                                "Protocols"
+                            }
+                            .into(),
+                            glyph: &icons::LAYERS,
+                            active: !utility_active && self.sidebar_mode == SidebarMode::Protocols,
+                            status_dot: proto_dot,
+                        },
+                        self.busy,
+                        |s: &mut Workspace| s.select_sidebar_mode(SidebarMode::Protocols),
+                        ui,
+                    ))
+                    .child(rail_button(
+                        RailButtonSpec {
+                            key: "rail-debug",
+                            role: "tab",
+                            tooltip: if armed {
+                                "Debug & Faults · Armed"
+                            } else if debug_dot.is_some() {
+                                "Debug & Faults · Breakpoints"
+                            } else {
+                                "Debug & Faults"
+                            }
+                            .into(),
+                            glyph: &icons::SHIELD,
+                            active: !utility_active && self.sidebar_mode == SidebarMode::Debug,
+                            status_dot: debug_dot,
+                        },
+                        self.busy,
+                        |s: &mut Workspace| s.select_sidebar_mode(SidebarMode::Debug),
+                        ui,
+                    ))
+                    .child(rail_button(
+                        RailButtonSpec {
+                            key: "rail-assurance",
+                            role: "tab",
+                            tooltip: "Assurance".into(),
+                            glyph: &icons::CHECK_SHIELD,
+                            active: !utility_active && self.sidebar_mode == SidebarMode::Assurance,
+                            status_dot: None,
+                        },
+                        self.busy,
+                        |s: &mut Workspace| s.select_sidebar_mode(SidebarMode::Assurance),
+                        ui,
+                    )),
+            )
+            .child(el().grow(1.0))
+            .child(
+                col()
+                    .gap(4.0)
+                    .items_center()
+                    .child(el().w(22.0).h(1.0).my(4.0).fill(p.line_soft).a11y_hidden())
+                    .child(rail_button(
+                        RailButtonSpec {
+                            key: "nav-Environments",
+                            role: "tab",
+                            tooltip: format!("Environments ({})", self.directories.len()),
+                            glyph: &icons::ENVIRONMENTS,
+                            active: !utility_active && env_selected,
+                            status_dot: None,
+                        },
+                        self.busy,
+                        |s: &mut Workspace| s.select_sidebar_mode(SidebarMode::Environments),
+                        ui,
+                    ))
+                    .child(rail_button(
+                        RailButtonSpec {
+                            key: "idp-tunnel",
+                            role: "button",
+                            tooltip: self
+                                .tunnel_footer_badge()
+                                .map(|(label, _)| label)
+                                .unwrap_or("IDP & Tunnel")
+                                .into(),
+                            glyph: &icons::GLOBE,
+                            active: false,
+                            status_dot: tunnel_dot,
+                        },
+                        self.busy,
+                        |s: &mut Workspace| s.open_idp(),
+                        ui,
+                    ))
+                    .child(rail_button(
+                        RailButtonSpec {
+                            key: "nav-Agent Bridge",
+                            role: "tab",
+                            tooltip: if self.agent_bridge.snapshot.read_only_lock {
+                                "Agent Bridge · Locked"
+                            } else {
+                                "Agent Bridge"
+                            }
+                            .into(),
+                            glyph: &icons::ROBOT,
+                            active: agent_bridge_active,
+                            status_dot: agent_dot,
+                        },
+                        self.busy,
+                        |s: &mut Workspace| s.show_tab(Tab::AgentBridge),
+                        ui,
+                    ))
+                    .child(rail_button(
+                        RailButtonSpec {
+                            key: "settings",
+                            role: "button",
+                            tooltip: "Settings".into(),
+                            glyph: &icons::SETTINGS,
+                            active: self.settings_open,
+                            status_dot: None,
+                        },
+                        self.busy,
+                        |s: &mut Workspace| s.open_settings(),
+                        ui,
+                    )),
+            );
+
+        let pane_title = match self.sidebar_mode {
+            SidebarMode::Directory => "Directory",
+            SidebarMode::Protocols => "Protocols",
+            SidebarMode::Debug => "Debug & Faults",
+            SidebarMode::Assurance => "Assurance",
+            SidebarMode::Environments => "Environments",
+        };
+        let mut pane_head = row().w_full().px(10.0).py(10.0).gap(6.0).center_y().child(
+            font_text(pane_title, 12.0, SEMIBOLD, p.strong, ui)
+                .grow(1.0)
+                .truncate(),
+        );
+        if self.sidebar_mode == SidebarMode::Environments {
+            pane_head = pane_head.child(sidebar_count_badge(
+                self.directories.len(),
+                0,
+                env_selected,
+                ui,
+            ));
+        } else if let Some(directory) = self.directory() {
+            pane_head = pane_head.child(
+                font_text(
+                    directory.environment.name.clone(),
+                    10.5,
+                    SEMIBOLD,
+                    p.muted,
+                    ui,
+                )
+                .px(6.0)
+                .py(1.0)
+                .radius(999.0)
+                .fill(p.fill_subtle)
+                .max_w(72.0)
+                .truncate(),
+            );
+        }
+
+        let shortcut_label = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl+K"
+        };
+        let mut palette_hint = row()
+            .key("sidebar-command-palette")
+            .role("button")
+            .label(format!("Jump anywhere ({shortcut_label})"))
+            .focusable(!self.busy)
+            .disabled(self.busy)
+            .w_full()
+            .px(10.0)
+            .py(8.0)
+            .gap(6.0)
+            .center_y()
+            .fill(rail_tint)
+            .cursor(if self.busy {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
+            .child(
+                font_text("Jump anywhere", 11.5, 400.0, p.muted, ui)
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .child(
+                text(shortcut_label)
+                    .font(ui.mono(10.5, MEDIUM))
+                    .color(p.muted)
+                    .px(5.0)
+                    .py(1.0)
+                    .radius(4.0)
+                    .border(1.0, p.line)
+                    .fill(p.fill_subtle),
+            );
+        if self.busy {
+            palette_hint = palette_hint.dim(0.5);
+        } else {
+            palette_hint = palette_hint
+                .hover(p.fill_subtle)
+                .on_press(|s: &mut Workspace| s.open_palette());
+        }
+
+        let ctx = SidebarContext {
+            active_panel,
+            settings_open,
+            tools_open,
+            in_tab,
+            dir_counts,
+            armed,
+        };
+        let pane = col()
+            .key("sidebar-pane")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .child(pane_head)
+            .child(rule(p))
+            .child(
+                col()
+                    .role("tablist")
+                    .label("Pages")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .px(6.0)
+                    .py(8.0)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(self.sidebar_context_list(&ctx, ui))
+                    .scroll_bar(&ui.k),
+            )
+            .child(rule(p))
+            .child(palette_hint);
+
         let mut inner = col().w_full().grow(1.0).min_h(0.0).child(
-            col()
-                .role("tablist")
-                .label("Pages")
+            row()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(9.0)
-                .pt(16.0)
-                .pb(24.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(self.sidebar_sections(active_panel, settings_open, tools_open, in_tab, ui))
-                .scroll_bar(&ui.k),
+                .child(rail)
+                .child(el().w(1.0).h_full().fill(p.line_soft).a11y_hidden())
+                .child(pane),
         );
         if self.updates.show_pill() {
             inner = inner
@@ -886,211 +1199,181 @@ impl Workspace {
         sidebar
     }
 
-    fn sidebar_sections(
-        &self,
-        active_panel: Option<WorkspacePanel>,
-        settings_open: bool,
-        tools_open: bool,
-        in_tab: bool,
-        ui: &Ui,
-    ) -> El {
+    fn sidebar_context_list(&self, ctx: &SidebarContext, ui: &Ui) -> El {
         let p = ui.p;
-        let mut content = col().w_full().gap(2.0);
-        if let Some(directory) = self.directory() {
-            let settings = &directory.environment.settings;
-            let (users, dirty_users, groups, dirty_groups) = directory_counts(directory);
-            let armed = self.any_fault_armed();
-            content = content
-                .child(section_heading(directory.environment.name.clone(), ui))
-                .child(self.navigation_item(
-                    Tab::Users,
-                    "Users",
-                    &icons::USER,
-                    Some(sidebar_count_badge(
-                        users,
-                        dirty_users,
-                        in_tab && self.tab == Tab::Users,
+        let mut list = col().w_full().gap(2.0);
+        let directory = self.directory();
+        let active_panel = ctx.active_panel;
+        let settings_open = ctx.settings_open;
+        let tools_open = ctx.tools_open;
+        let in_tab = ctx.in_tab;
+        let dir_counts = ctx.dir_counts;
+        let armed = ctx.armed;
+        match self.sidebar_mode {
+            SidebarMode::Directory => {
+                if let Some((users, dirty_users, groups, dirty_groups)) = dir_counts {
+                    list = list
+                        .child(self.context_nav_item(
+                            Tab::Users,
+                            "Users",
+                            Some(sidebar_count_badge(
+                                users,
+                                dirty_users,
+                                in_tab && self.tab == Tab::Users,
+                                ui,
+                            )),
+                            in_tab && self.tab == Tab::Users,
+                            ui,
+                        ))
+                        .child(self.context_nav_item(
+                            Tab::Groups,
+                            "Groups",
+                            Some(sidebar_count_badge(
+                                groups,
+                                dirty_groups,
+                                in_tab && self.tab == Tab::Groups,
+                                ui,
+                            )),
+                            in_tab && self.tab == Tab::Groups,
+                            ui,
+                        ))
+                        .child(self.context_nav_item(
+                            Tab::Lifecycle,
+                            "Lifecycle",
+                            None,
+                            in_tab && self.tab == Tab::Lifecycle,
+                            ui,
+                        ))
+                        .child(el().w_full().h(1.0).my(4.0).fill(p.line_soft).a11y_hidden())
+                        .child(context_row(
+                            ContextRowSpec {
+                                key: "bulk-tools".into(),
+                                role: "button",
+                                label: "Bulk tools".into(),
+                                badge: None,
+                                selected: tools_open,
+                            },
+                            self.busy,
+                            |s: &mut Workspace| s.open_panel(WorkspacePanel::BulkTools),
+                            ui,
+                        ))
+                        .child(context_row(
+                            ContextRowSpec {
+                                key: "environment-settings".into(),
+                                role: "button",
+                                label: "Set up environment".into(),
+                                badge: None,
+                                selected: settings_open,
+                            },
+                            self.busy,
+                            |s: &mut Workspace| s.open_panel(WorkspacePanel::EnvironmentSetup),
+                            ui,
+                        ));
+                } else {
+                    list = list.child(context_row(
+                        ContextRowSpec {
+                            key: "environment-settings".into(),
+                            role: "button",
+                            label: "Set up environment".into(),
+                            badge: None,
+                            selected: settings_open,
+                        },
+                        self.busy,
+                        |s: &mut Workspace| s.open_panel(WorkspacePanel::EnvironmentSetup),
                         ui,
-                    )),
-                    in_tab && self.tab == Tab::Users,
-                    ui,
-                ))
-                .child(self.navigation_item(
-                    Tab::Groups,
-                    "Groups",
-                    &icons::USERS,
-                    Some(sidebar_count_badge(
-                        groups,
-                        dirty_groups,
-                        in_tab && self.tab == Tab::Groups,
-                        ui,
-                    )),
-                    in_tab && self.tab == Tab::Groups,
-                    ui,
-                ));
-            if settings.supports_oidc() {
-                let selected = (in_tab && self.tab == Tab::Oidc)
-                    || active_panel == Some(WorkspacePanel::OidcPlayground);
-                content = content.child(self.navigation_item(
-                    Tab::Oidc,
-                    "OIDC Inspector",
-                    &icons::ID_CARD,
-                    None,
-                    selected,
-                    ui,
-                ));
+                    ));
+                }
             }
-            if settings.supports_saml() {
-                content = content.child(self.navigation_item(
-                    Tab::Saml,
-                    "SAML Inspector",
-                    &icons::SAML_DOC,
-                    None,
-                    in_tab && self.tab == Tab::Saml,
-                    ui,
-                ));
-            }
-            if settings.supports_oidc() || settings.supports_saml() {
-                let armed_badge = armed.then(|| {
-                    badge_pill(
-                        "Armed",
-                        p.danger_soft,
-                        p.danger,
-                        Some(p.danger.alpha(0.30)),
+            SidebarMode::Protocols => {
+                if directory.is_some_and(|d| d.environment.settings.supports_oidc()) {
+                    let selected = (in_tab && self.tab == Tab::Oidc)
+                        || active_panel == Some(WorkspacePanel::OidcPlayground);
+                    list = list.child(self.context_nav_item(
+                        Tab::Oidc,
+                        "OIDC Inspector",
+                        None,
+                        selected,
                         ui,
-                    )
-                });
-                content = content.child(self.navigation_item(
-                    Tab::Resilience,
-                    "Fault Injection",
-                    &icons::SHIELD,
-                    armed_badge,
-                    in_tab && self.tab == Tab::Resilience,
-                    ui,
-                ));
-            }
-            content = content
-                .child(self.navigation_item(
-                    Tab::Lifecycle,
-                    "Lifecycle",
-                    &icons::LIFECYCLE,
-                    None,
-                    in_tab && self.tab == Tab::Lifecycle,
-                    ui,
-                ))
-                .child(
-                    self.navigation_item(
-                        Tab::MockScim,
-                        "Mock SCIM Server",
-                        &icons::SERVER,
-                        self.mock_scim
-                            .config
-                            .enabled
-                            .then(|| badge_pill("Live", p.success_soft, p.success, None, ui)),
-                        in_tab && self.tab == Tab::MockScim,
+                    ));
+                }
+                if directory.is_some_and(|d| d.environment.settings.supports_saml()) {
+                    list = list.child(self.context_nav_item(
+                        Tab::Saml,
+                        "SAML Inspector",
+                        None,
+                        in_tab && self.tab == Tab::Saml,
                         ui,
-                    ),
-                )
-                .child(self.navigation_item(
+                    ));
+                }
+                list = list.child(self.context_nav_item(
                     Tab::Protocols,
-                    "Protocols 2026",
-                    &icons::LAYERS,
+                    "Modern Auth",
                     None,
                     in_tab && self.tab == Tab::Protocols,
                     ui,
-                ))
-                .child(
-                    self.navigation_item(
-                        Tab::Ldap,
-                        "LDAP Facade",
-                        &icons::TREE_BRANCH,
-                        self.ldap_ui
-                            .status
-                            .running
-                            .then(|| badge_pill("Live", p.success_soft, p.success, None, ui)),
-                        in_tab && self.tab == Tab::Ldap,
-                        ui,
-                    ),
-                )
-                .child(self.navigation_item(
-                    Tab::Assurance,
-                    "Conformance & Gauntlet",
-                    &icons::CHECK_SHIELD,
+                ));
+                if directory.is_some() {
+                    list = list
+                        .child(
+                            self.context_nav_item(
+                                Tab::MockScim,
+                                "Mock SCIM",
+                                self.mock_scim.config.enabled.then(|| {
+                                    badge_pill("Live", p.success_soft, p.success, None, ui)
+                                }),
+                                in_tab && self.tab == Tab::MockScim,
+                                ui,
+                            ),
+                        )
+                        .child(
+                            self.context_nav_item(
+                                Tab::Ldap,
+                                "LDAP Facade",
+                                self.ldap_ui.status.running.then(|| {
+                                    badge_pill("Live", p.success_soft, p.success, None, ui)
+                                }),
+                                in_tab && self.tab == Tab::Ldap,
+                                ui,
+                            ),
+                        );
+                }
+                list = list.child(self.context_nav_item(
+                    Tab::ReverseRp,
+                    "Reverse RP / SP",
                     None,
-                    in_tab && self.tab == Tab::Assurance,
-                    ui,
-                ))
-                .child(sidebar_action(
-                    "environment-settings",
-                    "Set up this environment",
-                    &icons::ENVIRONMENTS,
-                    settings_open,
-                    self.busy,
-                    |s: &mut Workspace| s.open_panel(WorkspacePanel::EnvironmentSetup),
-                    ui,
-                ))
-                .child(sidebar_action(
-                    "bulk-tools",
-                    "Bulk tools",
-                    &icons::TOOLS,
-                    tools_open,
-                    self.busy,
-                    |s: &mut Workspace| s.open_panel(WorkspacePanel::BulkTools),
+                    in_tab && self.tab == Tab::ReverseRp,
                     ui,
                 ));
-        }
-
-        let env_selected = (in_tab && self.tab == Tab::Environments)
-            || (settings_open && self.directory().is_none());
-        let mut global = col().w_full().gap(2.0);
-        if self.directory().is_some() {
-            global = global.mt(20.0);
-        }
-        global = global
-            .child(section_heading("Global", ui))
-            .child(self.navigation_item(
-                Tab::Environments,
-                "Environments",
-                &icons::ENVIRONMENTS,
-                Some(sidebar_count_badge(
-                    self.directories.len(),
-                    0,
-                    env_selected,
+            }
+            SidebarMode::Debug => {
+                list = list.child(self.context_nav_item(
+                    Tab::Traffic,
+                    "Traffic",
+                    None,
+                    in_tab && self.tab == Tab::Traffic,
                     ui,
-                )),
-                env_selected,
-                ui,
-            ))
-            .child(sidebar_action(
-                "idp-tunnel",
-                "IDP & tunnel",
-                &icons::GLOBE,
-                false,
-                self.busy,
-                |s: &mut Workspace| s.open_idp(),
-                ui,
-            ))
-            .child(self.navigation_item(
-                Tab::Traffic,
-                "Traffic",
-                &icons::PULSE,
-                None,
-                in_tab && self.tab == Tab::Traffic,
-                ui,
-            ))
-            .child(self.navigation_item(
-                Tab::Lab,
-                "Inspector & Lab",
-                &icons::FLASK,
-                None,
-                in_tab && self.tab == Tab::Lab,
-                ui,
-            ))
-            .child(self.navigation_item(
-                Tab::Breakpoints,
-                "Breakpoints",
-                &icons::PAUSE_CIRCLE,
-                if !self.breakpoints.snapshot.paused.is_empty() {
+                ));
+                if directory.is_some_and(|d| {
+                    d.environment.settings.supports_oidc() || d.environment.settings.supports_saml()
+                }) {
+                    let armed_badge = armed.then(|| {
+                        badge_pill(
+                            "Armed",
+                            p.danger_soft,
+                            p.danger,
+                            Some(p.danger.alpha(0.30)),
+                            ui,
+                        )
+                    });
+                    list = list.child(self.context_nav_item(
+                        Tab::Resilience,
+                        "Fault Injection",
+                        armed_badge,
+                        in_tab && self.tab == Tab::Resilience,
+                        ui,
+                    ));
+                }
+                let bp_badge = if !self.breakpoints.snapshot.paused.is_empty() {
                     Some(badge_pill(
                         format!("{}", self.breakpoints.snapshot.paused.len()),
                         p.warn,
@@ -1102,42 +1385,70 @@ impl Workspace {
                     Some(badge_pill("Armed", p.warn_soft, p.warn, None, ui))
                 } else {
                     None
-                },
-                in_tab && self.tab == Tab::Breakpoints,
-                ui,
-            ))
-            .child(self.navigation_item(
-                Tab::ReverseRp,
-                "Reverse RP / SP",
-                &icons::ARROWS_REVERSE,
-                None,
-                in_tab && self.tab == Tab::ReverseRp,
-                ui,
-            ))
-            .child(
-                self.navigation_item(
-                    Tab::AgentBridge,
-                    "Agent Bridge",
-                    &icons::ROBOT,
-                    self.agent_bridge
-                        .snapshot
-                        .read_only_lock
-                        .then(|| badge_pill("Locked", p.warn_soft, p.warn, None, ui)),
-                    in_tab && self.tab == Tab::AgentBridge,
-                    ui,
-                ),
-            )
-            .child(sidebar_action(
-                "settings",
-                "Settings",
-                &icons::SETTINGS,
-                self.settings_open,
-                self.busy,
-                |s: &mut Workspace| s.open_settings(),
-                ui,
-            ));
-
-        content.child(global)
+                };
+                list = list
+                    .child(self.context_nav_item(
+                        Tab::Breakpoints,
+                        "Breakpoints",
+                        bp_badge,
+                        in_tab && self.tab == Tab::Breakpoints,
+                        ui,
+                    ))
+                    .child(self.context_nav_item(
+                        Tab::Lab,
+                        "Inspector & Lab",
+                        None,
+                        in_tab && self.tab == Tab::Lab,
+                        ui,
+                    ));
+            }
+            SidebarMode::Assurance => {
+                let items = [
+                    ("Conformance", AssuranceSubtab::Conformance),
+                    ("42-Probe Gauntlet", AssuranceSubtab::Gauntlet),
+                    (".scimtest Projects", AssuranceSubtab::Projects),
+                ];
+                for (label, subtab) in items {
+                    let selected =
+                        in_tab && self.tab == Tab::Assurance && self.assurance.subtab == subtab;
+                    list = list.child(context_row(
+                        ContextRowSpec {
+                            key: format!("nav-{label}"),
+                            role: "tab",
+                            label: label.into(),
+                            badge: None,
+                            selected,
+                        },
+                        self.busy,
+                        move |s: &mut Workspace| {
+                            s.assurance.subtab = subtab;
+                            s.show_tab(Tab::Assurance);
+                        },
+                        ui,
+                    ));
+                }
+            }
+            SidebarMode::Environments => {
+                for dir in &self.directories {
+                    let id = dir.environment.id.clone();
+                    let active = self.selected.as_deref() == Some(id.as_str());
+                    list = list.child(context_row(
+                        ContextRowSpec {
+                            key: format!("sidebar-env-{id}"),
+                            role: "button",
+                            label: dir.environment.name.clone(),
+                            badge: active
+                                .then(|| badge_pill("Active", p.success_soft, p.success, None, ui)),
+                            selected: active,
+                        },
+                        self.busy,
+                        move |s: &mut Workspace| s.select_environment(id.clone()),
+                        ui,
+                    ));
+                }
+            }
+        }
+        list
     }
 
     /// Primary application menu button shown in the toolbar on platforms without a native menu bar.
@@ -1611,7 +1922,7 @@ impl Workspace {
                     .into(),
             ),
             Tab::Protocols => (
-                "Protocols 2026",
+                "Modern Auth",
                 &icons::LAYERS,
                 format!("MCP OAuth & CIMD, Device Flow Verification, RFC 8693 Token Exchange & DPoP, and SSF/CAEP for {environment}."),
             ),

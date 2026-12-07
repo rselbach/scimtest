@@ -7,7 +7,9 @@ use axum::{
 use scimtest_core::configuration::SettingsPatch;
 use serde_json::json;
 
-use crate::workspace::{Tab, Workspace, WorkspacePanel, lab::LabSubtab};
+use crate::workspace::{
+    SidebarMode, Tab, Workspace, WorkspacePanel, lab::LabSubtab, phase4::AssuranceSubtab,
+};
 
 use super::{EnvironmentPatch, Fixture};
 
@@ -41,6 +43,7 @@ fn command_palette_filters_and_navigates_to_lab_and_protocol_documents() {
 #[test]
 fn inspector_and_lab_decodes_xsw_diffs_mutates_and_manages_pki_keys() {
     let mut fixture = Fixture::new();
+    fixture.click("rail-debug");
     fixture.click("nav-Inspector & Lab");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Lab);
@@ -99,6 +102,7 @@ fn inspector_and_lab_decodes_xsw_diffs_mutates_and_manages_pki_keys() {
 #[test]
 fn oidc_and_saml_protocol_docs_open_in_app_without_browser_bounce() {
     let mut fixture = super::oidc::identity_fixture();
+    fixture.click("rail-protocols");
     fixture.click("nav-OIDC Inspector");
     fixture.settle();
     fixture.click("oidc-jwks-json");
@@ -194,6 +198,7 @@ fn scim_import_preview_opens_structured_diff_view() {
 #[test]
 fn breakpoints_ui_arms_pauses_edits_and_resumes_live_exchange() {
     let mut fixture = Fixture::new();
+    fixture.click("rail-debug");
     fixture.click("nav-Breakpoints");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Breakpoints);
@@ -251,7 +256,8 @@ fn mock_scim_and_reverse_rp_ui_save_and_clone_local_twin() {
     let initial_envs = fixture.state().directories.len();
 
     // Configure Inbound Mock SCIM 2.0 Server
-    fixture.click("nav-Mock SCIM Server");
+    fixture.click("rail-protocols");
+    fixture.click("nav-Mock SCIM");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::MockScim);
     fixture.click("mock-scim-enable-switch");
@@ -288,8 +294,9 @@ fn mock_scim_and_reverse_rp_ui_save_and_clone_local_twin() {
 fn protocols_2026_and_ldap_ui_drive_device_flow_ssf_and_localhost_ldap() {
     let mut fixture = super::oidc::identity_fixture();
 
-    // Protocols 2026 -> Device Flow Verification Card
-    fixture.click("nav-Protocols 2026");
+    // Modern Auth -> Device Flow Verification Card
+    fixture.click("rail-protocols");
+    fixture.click("nav-Modern Auth");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Protocols);
     assert!(fixture.has("proto-mcp-endpoints"));
@@ -307,7 +314,7 @@ fn protocols_2026_and_ldap_ui_drive_device_flow_ssf_and_localhost_ldap() {
         scimtest_core::protocols::DeviceGrantStatus::Approved { .. }
     ));
 
-    // Protocols 2026 -> SSF / CAEP Emit Signed SET
+    // Modern Auth -> SSF / CAEP Emit Signed SET
     fixture.click("proto-tab-ssf");
     fixture.settle();
     fixture.click("ssf-emit-btn");
@@ -336,7 +343,7 @@ fn assurance_gauntlet_and_agent_bridge_readonly_lock_work_in_desktop_ui() {
     let mut fixture = super::oidc::identity_fixture();
 
     // Conformance & Gauntlet -> run 42-Probe Security Gauntlet against local identity server
-    fixture.click("nav-Conformance & Gauntlet");
+    fixture.click("rail-assurance");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Assurance);
     fixture.click("assurance-tab-gauntlet");
@@ -366,4 +373,222 @@ fn assurance_gauntlet_and_agent_bridge_readonly_lock_work_in_desktop_ui() {
             .agent_bridge()
             .is_read_only_locked()
     );
+}
+
+#[test]
+fn conformance_non_loopback_error_highlights_authorize_checkbox() {
+    let mut fixture = Fixture::new();
+    let p = crate::theme::Palette::get(true);
+    let checkbox_info = |fixture: &Fixture| {
+        fixture
+            .rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("conformance-allow-remote") && !el.exiting)
+            .expect("conformance-allow-remote element")
+    };
+
+    fixture.click("rail-assurance");
+    fixture.settle();
+    assert_eq!(fixture.state().tab, Tab::Assurance);
+    assert!(fixture.has("nav-Conformance"));
+    assert!(fixture.has("conformance-allow-remote"));
+
+    let initial = checkbox_info(&fixture);
+    assert_eq!(initial.fill, rune::Color::TRANSPARENT);
+    assert_eq!(initial.border_color, Some(rune::Color::TRANSPARENT));
+    let initial_size = (initial.rect[2], initial.rect[3]);
+
+    fixture.rt.state.assurance.target_url = rune::TextEdit::new("https://203.0.113.10/scim/v2");
+    fixture.frame();
+    fixture.click("conformance-run-btn");
+    fixture.wait("non-loopback guardrail error", |s| {
+        !s.assurance.running && s.failed
+    });
+
+    assert!(fixture.state().assurance.highlight_non_loopback);
+    assert!(matches!(
+        fixture.state().visible_flash(),
+        Some((msg, true)) if msg.contains("Authorize non-loopback target")
+    ));
+    let highlighted = checkbox_info(&fixture);
+    assert_eq!(highlighted.fill, p.danger_soft);
+    assert_eq!(highlighted.border_color, Some(p.danger));
+    assert_eq!((highlighted.rect[2], highlighted.rect[3]), initial_size);
+
+    fixture.click("flash-dismiss");
+    assert!(fixture.state().visible_flash().is_none());
+    assert!(!fixture.state().assurance.highlight_non_loopback);
+
+    fixture.click("conformance-run-btn");
+    fixture.wait("non-loopback guardrail error after dismiss", |s| {
+        !s.assurance.running && s.failed
+    });
+    assert!(fixture.state().visible_flash().is_some());
+    assert!(fixture.state().assurance.highlight_non_loopback);
+
+    fixture.click("conformance-target-url");
+    fixture.type_text("/extra");
+    assert!(!fixture.state().assurance.highlight_non_loopback);
+
+    fixture.click("conformance-run-btn");
+    fixture.wait("non-loopback guardrail error after url edit", |s| {
+        !s.assurance.running && s.failed
+    });
+    assert!(fixture.state().assurance.highlight_non_loopback);
+
+    fixture.click("conformance-allow-remote");
+    assert!(fixture.state().assurance.allow_non_loopback);
+    assert!(!fixture.state().assurance.highlight_non_loopback);
+    let cleared = checkbox_info(&fixture);
+    assert_eq!(cleared.fill, rune::Color::TRANSPARENT);
+    assert_eq!(cleared.border_color, Some(rune::Color::TRANSPARENT));
+
+    fixture.rt.state.assurance.allow_non_loopback = false;
+    fixture.rt.state.assurance.target_url =
+        rune::TextEdit::new("http://169.254.169.254/latest/meta-data");
+    fixture.frame();
+    fixture.click("conformance-run-btn");
+    fixture.wait("SSRF metadata guardrail error", |s| {
+        !s.assurance.running && s.failed
+    });
+    assert!(fixture.state().failed);
+    assert!(!fixture.state().assurance.highlight_non_loopback);
+    assert!(matches!(
+        fixture.state().visible_flash(),
+        Some((msg, true)) if msg.contains("SSRF guardrail")
+    ));
+}
+
+#[test]
+fn conformance_bearer_token_is_masked_with_reveal_toggle() {
+    let mut fixture = Fixture::new();
+    let id = fixture.state().selected.clone().expect("an environment");
+    fixture
+        .store
+        .update_environment(
+            &id,
+            EnvironmentPatch {
+                settings: SettingsPatch {
+                    scim_enabled: Some(true),
+                    scim_bearer_token: Some("greendale-conformance-secret".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .expect("set SCIM bearer token");
+    fixture.wait("SCIM bearer token synced", |s: &Workspace| {
+        s.directory().is_some_and(|d| {
+            d.environment.settings.scim_bearer_token == "greendale-conformance-secret"
+        })
+    });
+
+    fixture.click("rail-assurance");
+    fixture.settle();
+    assert_eq!(fixture.state().tab, Tab::Assurance);
+
+    assert_eq!(
+        fixture.state().assurance.bearer_token.text,
+        "greendale-conformance-secret"
+    );
+    assert!(fixture.state().assurance.bearer_token.is_secure());
+    assert!(!fixture.state().assurance.bearer_token_revealed);
+
+    let input_el = fixture
+        .rt
+        .elements()
+        .into_iter()
+        .find(|el| el.path.ends_with("conformance-token/value/input") && !el.exiting)
+        .expect("conformance-token inner input element");
+    assert_eq!(
+        input_el.text, None,
+        "secure input must suppress plaintext in ElementInfo::text"
+    );
+
+    let reveal_label = |fixture: &Fixture| {
+        fixture
+            .rt
+            .elements()
+            .into_iter()
+            .find(|el| el.path.ends_with("conformance-token/trailing/reveal") && !el.exiting)
+            .expect("conformance-token reveal button")
+            .label
+    };
+    assert_eq!(reveal_label(&fixture).as_deref(), Some("Show Bearer token"));
+
+    fixture.click("conformance-token/trailing/reveal");
+    assert!(fixture.state().assurance.bearer_token_revealed);
+    assert!(fixture.state().assurance.bearer_token.is_secure());
+    assert_eq!(reveal_label(&fixture).as_deref(), Some("Hide Bearer token"));
+
+    fixture.click("conformance-token/trailing/reveal");
+    assert!(!fixture.state().assurance.bearer_token_revealed);
+    assert_eq!(reveal_label(&fixture).as_deref(), Some("Show Bearer token"));
+
+    fixture.click("conformance-token/trailing/reveal");
+    assert!(fixture.state().assurance.bearer_token_revealed);
+    fixture.click("rail-directory");
+    fixture.settle();
+    assert!(!fixture.state().assurance.bearer_token_revealed);
+}
+
+#[test]
+fn sidebar_mode_rail_switches_context_remembers_tabs_and_opens_palette() {
+    let mut fixture = super::oidc::identity_fixture();
+    let env_id = fixture
+        .state()
+        .selected
+        .clone()
+        .expect("active environment");
+
+    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Directory);
+    assert!(fixture.has("nav-Users"));
+    assert!(fixture.has("nav-Groups"));
+    assert!(fixture.has("nav-Lifecycle"));
+    assert!(fixture.has("bulk-tools"));
+    assert!(fixture.has("environment-settings"));
+    assert!(!fixture.has("nav-Modern Auth"));
+    assert!(!fixture.has("nav-Traffic"));
+
+    fixture.click("rail-protocols");
+    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Protocols);
+    assert!(fixture.has("nav-Modern Auth"));
+    assert!(!fixture.has("nav-Protocols 2026"));
+    fixture.click("nav-Modern Auth");
+    assert_eq!(fixture.state().tab, Tab::Protocols);
+
+    fixture.click("rail-directory");
+    assert_eq!(fixture.state().tab, Tab::Users);
+    fixture.click("rail-protocols");
+    assert_eq!(
+        fixture.state().tab,
+        Tab::Protocols,
+        "Protocols mode should remember Modern Auth when revisited"
+    );
+
+    fixture.click("rail-debug");
+    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Debug);
+    assert_eq!(fixture.state().tab, Tab::Traffic);
+    assert!(fixture.has("nav-Breakpoints"));
+    assert!(fixture.has("nav-Inspector & Lab"));
+
+    fixture.click("rail-assurance");
+    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Assurance);
+    assert_eq!(fixture.state().tab, Tab::Assurance);
+    fixture.click("nav-42-Probe Gauntlet");
+    assert_eq!(fixture.state().assurance.subtab, AssuranceSubtab::Gauntlet);
+    fixture.click("nav-.scimtest Projects");
+    assert_eq!(fixture.state().assurance.subtab, AssuranceSubtab::Projects);
+
+    fixture.click("nav-Environments");
+    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Environments);
+    assert_eq!(fixture.state().tab, Tab::Environments);
+    assert!(fixture.has(&format!("sidebar-env-{env_id}")));
+
+    fixture.click("nav-Agent Bridge");
+    assert_eq!(fixture.state().tab, Tab::AgentBridge);
+
+    fixture.click("sidebar-command-palette");
+    assert!(fixture.state().palette_open);
 }

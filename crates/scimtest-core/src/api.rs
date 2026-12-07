@@ -336,7 +336,9 @@ impl From<Error> for ApiError {
             );
         }
         let status = match &error {
-            Error::Validation(_) | Error::Json(_) => StatusCode::BAD_REQUEST,
+            Error::Validation(_) | Error::NonLoopbackConfirmationRequired(_) | Error::Json(_) => {
+                StatusCode::BAD_REQUEST
+            }
             Error::Conflict(_) => StatusCode::CONFLICT,
             Error::NotFound(_) => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,

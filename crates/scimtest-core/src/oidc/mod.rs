@@ -69,7 +69,7 @@ impl From<Error> for ProtocolError {
     fn from(error: Error) -> Self {
         let status = match error {
             Error::NotFound(_) => 404,
-            Error::Validation(_) => 400,
+            Error::Validation(_) | Error::NonLoopbackConfirmationRequired(_) => 400,
             Error::Conflict(_) => 409,
             _ => 500,
         };

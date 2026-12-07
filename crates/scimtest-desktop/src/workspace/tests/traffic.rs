@@ -39,6 +39,7 @@ impl Traffic {
                 identity,
             )
         });
+        fixture.click("rail-debug");
         fixture.click("nav-Traffic");
         fixture.wait("the traffic", |state| !state.traffic.refreshing);
         Self {

@@ -57,11 +57,6 @@ pub static PULSE: Icon = Icon {
     view: 16.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2 8h3l2-4 2 8 2-4h3"/>"#,
 };
-pub static TOOLS: Icon = Icon {
-    name: "scimtest-tools",
-    view: 16.0,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3 13l4-4M9.5 3.5l3 3M8 5l3 3M10.5 2.5l3 3-6.5 6.5-3 1 1-3z"/>"#,
-};
 pub static GLOBE: Icon = Icon {
     name: "scimtest-globe",
     view: 16.0,

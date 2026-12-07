@@ -100,7 +100,7 @@ impl Workspace {
                 true,
             ),
             (
-                "Protocols 2026",
+                "Modern Auth",
                 "MCP OAuth & Probe, Device Flow Verification, Token Exchange/DPoP & SSF/CAEP",
                 Tab::Protocols,
                 active_env.is_some(),

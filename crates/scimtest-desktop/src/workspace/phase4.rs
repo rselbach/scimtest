@@ -1,5 +1,8 @@
 use rune::{El, FileDialogOptions, FileDialogResult, ScrollSpec, TextEdit, Tx, col, el, row};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, ScrollBar, Switch, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, ScrollBar, Switch,
+    TextInput,
+};
 use scimtest_core::{
     assurance::{
         AssuranceScorecard, CheckOutcome, CheckTier, ConformancePack, export_markdown, export_pdf,
@@ -13,7 +16,10 @@ use super::{
     Workspace,
     view::{Choice, badge_pill, copy_button, dropdown, empty_card, font_text, rule},
 };
-use crate::theme::{MEDIUM, SEMIBOLD, Ui};
+use crate::{
+    icons,
+    theme::{MEDIUM, SEMIBOLD, Ui},
+};
 
 fn mono_text(content: impl Into<String>, size: f32, color: rune::Color, ui: &Ui) -> El {
     font_text(content, size, 400.0, color, ui).font(ui.k.ty.mono)
@@ -32,7 +38,9 @@ pub(super) struct AssuranceState {
     pub pack: ConformancePack,
     pub target_url: TextEdit,
     pub bearer_token: TextEdit,
+    pub bearer_token_revealed: bool,
     pub allow_non_loopback: bool,
+    pub highlight_non_loopback: bool,
     pub running: bool,
     pub conformance_card: Option<AssuranceScorecard>,
     pub gauntlet_card: Option<AssuranceScorecard>,
@@ -44,8 +52,10 @@ impl Default for AssuranceState {
             subtab: AssuranceSubtab::Conformance,
             pack: ConformancePack::ScimCore,
             target_url: TextEdit::new(""),
-            bearer_token: TextEdit::new(""),
+            bearer_token: TextEdit::new("").secure(),
+            bearer_token_revealed: false,
             allow_non_loopback: false,
+            highlight_non_loopback: false,
             running: false,
             conformance_card: None,
             gauntlet_card: None,
@@ -92,11 +102,11 @@ impl Workspace {
         if self.assurance.bearer_token.text.trim().is_empty() {
             if !dir.environment.settings.scim_bearer_token.is_empty() {
                 self.assurance.bearer_token =
-                    TextEdit::new(&dir.environment.settings.scim_bearer_token);
+                    TextEdit::new(&dir.environment.settings.scim_bearer_token).secure();
             } else if let Ok(mcfg) = self.store.scim_server_config(&dir.environment.id)
                 && !mcfg.bearer_token.is_empty()
             {
-                self.assurance.bearer_token = TextEdit::new(&mcfg.bearer_token);
+                self.assurance.bearer_token = TextEdit::new(&mcfg.bearer_token).secure();
             }
         }
     }
@@ -106,6 +116,7 @@ impl Workspace {
     }
 
     fn run_conformance_ui(&mut self) {
+        self.assurance.highlight_non_loopback = false;
         let pack = self.assurance.pack;
         let target = self.assurance.target_url.text.trim().to_owned();
         let token = self.assurance.bearer_token.text.trim().to_owned();
@@ -129,6 +140,7 @@ impl Workspace {
                 view.assurance.running = false;
                 match res {
                     Ok(card) => {
+                        view.assurance.highlight_non_loopback = false;
                         let summary = format!(
                             "{} finished: Grade {} ({}% — {} passed, {} failed)",
                             card.suite_name,
@@ -140,7 +152,16 @@ impl Workspace {
                         view.assurance.conformance_card = Some(card);
                         view.flash(summary);
                     }
-                    Err(err) => view.fail(err.to_string()),
+                    Err(scimtest_core::Error::NonLoopbackConfirmationRequired(host)) => {
+                        view.assurance.highlight_non_loopback = true;
+                        view.fail(format!(
+                            "Target host `{host}` is non-loopback. Check \"Authorize non-loopback target\" below to confirm authorized testing before sending probes."
+                        ));
+                    }
+                    Err(err) => {
+                        view.assurance.highlight_non_loopback = false;
+                        view.fail(err.to_string());
+                    }
                 }
             },
         );
@@ -332,11 +353,26 @@ impl Workspace {
                 Choice::new(pack.label(), move |s: &mut Workspace| {
                     s.assurance.pack = pack;
                     s.assurance.target_url = TextEdit::new("");
+                    s.assurance.highlight_non_loopback = false;
                     s.refresh_assurance_defaults();
                 })
                 .checked(self.assurance.pack == pack)
             })
             .collect();
+
+        let token_revealed = self.assurance.bearer_token_revealed;
+        let highlight_remote =
+            self.assurance.highlight_non_loopback && !self.assurance.allow_non_loopback;
+        let mut highlighted_kit;
+        let checkbox_kit = if highlight_remote {
+            highlighted_kit = k.clone();
+            highlighted_kit.c.border_weak = p.danger;
+            highlighted_kit.c.border_hover = p.danger;
+            highlighted_kit.c.std_text = p.danger;
+            &highlighted_kit
+        } else {
+            k
+        };
 
         let controls = col()
             .key("conformance-controls")
@@ -369,6 +405,9 @@ impl Workspace {
                                 .label("Conformance target URL")
                                 .placeholder("http://127.0.0.1:8080/scim/v2/greendale")
                                 .on_edit(|s: &mut Workspace| &mut s.assurance.target_url)
+                                .on_change(|s: &mut Workspace, _| {
+                                    s.assurance.highlight_non_loopback = false;
+                                })
                                 .build(k)
                                 .key("conformance-target-url"),
                         ),
@@ -399,6 +438,24 @@ impl Workspace {
                                 .width(None)
                                 .label("Optional Bearer token")
                                 .placeholder("Optional Bearer token for SCIM targets")
+                                .secure()
+                                .revealed(token_revealed)
+                                .trailing(
+                                    IconButton::new(&icons::EYE)
+                                        .variant(IconButtonVariant::Ghost)
+                                        .label(if token_revealed {
+                                            "Hide Bearer token"
+                                        } else {
+                                            "Show Bearer token"
+                                        })
+                                        .on_press(|s: &mut Workspace| {
+                                            s.assurance.bearer_token_revealed =
+                                                !s.assurance.bearer_token_revealed;
+                                        })
+                                        .build(k)
+                                        .key("reveal")
+                                        .checked(token_revealed),
+                                )
                                 .on_edit(|s: &mut Workspace| &mut s.assurance.bearer_token)
                                 .build(k)
                                 .key("conformance-token"),
@@ -411,8 +468,29 @@ impl Workspace {
                             )
                             .on_toggle(|s: &mut Workspace| {
                                 s.assurance.allow_non_loopback = !s.assurance.allow_non_loopback;
+                                if s.assurance.allow_non_loopback {
+                                    s.assurance.highlight_non_loopback = false;
+                                }
                             })
-                            .build(k)
+                            .build(checkbox_kit)
+                            .px(10.0)
+                            .py(4.0)
+                            .radius(8.0)
+                            .border(
+                                1.0,
+                                if highlight_remote {
+                                    p.danger
+                                } else {
+                                    rune::Color::TRANSPARENT
+                                },
+                            )
+                            .fill(if highlight_remote {
+                                p.danger_soft
+                            } else {
+                                rune::Color::TRANSPARENT
+                            })
+                            .token_motion(k.motion.control)
+                            .invalid(highlight_remote)
                             .key("conformance-allow-remote"),
                     ),
             );

@@ -34,6 +34,7 @@ fn fault_injection() -> (Fixture, String) {
         .store
         .signing_key_views(&id)
         .expect("create the signing keys before the page loads them");
+    fixture.click("rail-debug");
     fixture.click("nav-Fault Injection");
     fixture.wait("the presets", |state| !state.resilience.presets.is_empty());
     (fixture, id)
@@ -203,6 +204,7 @@ fn inspector_links_and_open_built_in_rp_navigate() {
     );
     fixture.click("resilience-oidc-inspector");
     assert_eq!(fixture.state().tab, Tab::Oidc);
+    fixture.click("rail-debug");
     fixture.click("nav-Fault Injection");
     reveal(
         &mut fixture,
@@ -211,6 +213,7 @@ fn inspector_links_and_open_built_in_rp_navigate() {
     );
     fixture.click("resilience-saml-inspector");
     assert_eq!(fixture.state().tab, Tab::Saml);
+    fixture.click("rail-debug");
     fixture.click("nav-Fault Injection");
     fixture.click("arm-token-outage");
     fixture.wait("the armed scenario", |state| {

@@ -18,6 +18,10 @@ pub enum Error {
     Crypto(String),
     #[error("{0}")]
     Validation(String),
+    #[error(
+        "Target host `{0}` is non-loopback. Explicitly confirm authorized testing before sending probes."
+    )]
+    NonLoopbackConfirmationRequired(String),
     #[error("{0} not found")]
     NotFound(&'static str),
     #[error("{0}")]

@@ -220,6 +220,7 @@ fn run_oidc_and_close_panel(fixture: &mut Fixture) {
 #[test]
 fn oidc_inspector_shows_empty_state_latest_flow_history_sessions_tokens_and_activity() {
     let mut fixture = identity_fixture();
+    fixture.click("rail-protocols");
     fixture.click("nav-OIDC Inspector");
     assert!(fixture.has("oidc-empty"));
     assert!(shows(&fixture, "No OIDC flow recorded"));
@@ -287,6 +288,7 @@ fn oidc_inspector_shows_empty_state_latest_flow_history_sessions_tokens_and_acti
 #[test]
 fn oidc_playground_runs_auth_refresh_with_scope_and_navigates() {
     let mut fixture = playground_fixture();
+    fixture.click("rail-protocols");
     fixture.click("nav-OIDC Inspector");
     fixture.click("run-oidc");
     wait_oidc_sign_in(&mut fixture);
@@ -349,6 +351,7 @@ fn oidc_playground_runs_auth_refresh_with_scope_and_navigates() {
     assert_eq!(fixture.state().active_panel(), None);
     assert_eq!(fixture.state().tab, Tab::Resilience);
 
+    fixture.click("rail-protocols");
     fixture.click("nav-OIDC Inspector");
     fixture.click("run-oidc");
     wait_oidc_sign_in(&mut fixture);
@@ -356,6 +359,7 @@ fn oidc_playground_runs_auth_refresh_with_scope_and_navigates() {
     assert_eq!(fixture.state().active_panel(), None);
     assert_eq!(fixture.state().tab, Tab::Traffic);
 
+    fixture.click("rail-protocols");
     fixture.click("nav-OIDC Inspector");
     fixture.click("run-oidc");
     wait_oidc_sign_in(&mut fixture);
@@ -367,6 +371,7 @@ fn oidc_playground_runs_auth_refresh_with_scope_and_navigates() {
 #[test]
 fn the_fault_picker_and_account_picker_work_in_playground() {
     let mut fixture = playground_fixture();
+    fixture.click("rail-protocols");
     fixture.click("nav-OIDC Inspector");
     fixture.click("run-oidc");
     wait_oidc_sign_in(&mut fixture);
@@ -425,6 +430,7 @@ fn playground_supports_identifier_mode_and_failed_flow_activity() {
             .is_some_and(|d| d.environment.settings.chooser_mode == "identifier")
     });
 
+    fixture.click("rail-protocols");
     fixture.click("nav-OIDC Inspector");
     fixture.click("run-oidc");
     wait_oidc_sign_in(&mut fixture);
@@ -454,6 +460,7 @@ fn playground_supports_identifier_mode_and_failed_flow_activity() {
 #[test]
 fn rotating_the_signing_key_keeps_the_old_one_published() {
     let mut fixture = identity_fixture();
+    fixture.click("rail-protocols");
     fixture.click("nav-OIDC Inspector");
     fixture.wait("the keys", |state| !state.oidc.keys.is_empty());
     let before = fixture.state().oidc.keys.len();

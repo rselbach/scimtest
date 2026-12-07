@@ -169,9 +169,7 @@ pub fn check_target_safety(raw_url: &str, allow_non_loopback: bool) -> Result<re
     }
 
     if !is_loopback && !allow_non_loopback {
-        return Err(Error::Validation(format!(
-            "Target host `{host}` is non-loopback. Explicitly confirm authorized testing before sending probes."
-        )));
+        return Err(Error::NonLoopbackConfirmationRequired(host.to_owned()));
     }
     Ok(url)
 }

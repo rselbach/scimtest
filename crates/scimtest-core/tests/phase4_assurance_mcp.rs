@@ -73,8 +73,14 @@ async fn phase4_conformance_gauntlet_exports_sanitized_project_and_mcp_bridge() 
     let base = spawn_local(store.clone(), identity.clone(), "local-mcp-token").await;
 
     // 1. SSRF & Non-Loopback guardrails
-    assert!(check_target_safety("http://169.254.169.254/latest/meta-data", true).is_err());
-    assert!(check_target_safety("https://example.com/scim/v2", false).is_err());
+    assert!(matches!(
+        check_target_safety("http://169.254.169.254/latest/meta-data", true),
+        Err(scimtest_core::Error::Validation(_))
+    ));
+    assert!(matches!(
+        check_target_safety("https://example.com/scim/v2", false),
+        Err(scimtest_core::Error::NonLoopbackConfirmationRequired(ref host)) if host == "example.com"
+    ));
     assert!(check_target_safety("http://127.0.0.1:8080/scim/v2", false).is_ok());
 
     // 2. Conformance Packs (Entra SCIM Gallery + OIDC/SAML/MCP) with guaranteed teardown!
