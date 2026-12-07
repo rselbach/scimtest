@@ -100,6 +100,18 @@ impl Workspace {
                 true,
             ),
             (
+                "Protocols 2026",
+                "MCP OAuth & Probe, Device Flow Verification, Token Exchange/DPoP & SSF/CAEP",
+                Tab::Protocols,
+                active_env.is_some(),
+            ),
+            (
+                "LDAP Facade",
+                "Start localhost read-only LDAPv3 server & browse live SQLite DIT",
+                Tab::Ldap,
+                active_env.is_some(),
+            ),
+            (
                 "Traffic",
                 "Live OIDC, SAML, and SCIM transcripts",
                 Tab::Traffic,

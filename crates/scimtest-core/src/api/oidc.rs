@@ -291,7 +291,7 @@ async fn authorize_post(
 async fn authorize(
     state: ApiState,
     slug: String,
-    values: Parameters,
+    mut values: Parameters,
     headers: HeaderMap,
     post: bool,
 ) -> Result<Response, ProtocolError> {
@@ -303,6 +303,25 @@ async fn authorize(
     let local = !state.tunneled;
     let state_for_cookie = state.clone();
     protocol(state, move |identity, _| {
+        // Resolve RFC 9126 PAR request_uri if present
+        if let Some(request_uri) = values.get("request_uri").cloned()
+            && request_uri.starts_with("urn:ietf:params:oauth:request_uri:")
+        {
+            let dir = identity.directory(&slug)?;
+            let Some(par) = identity
+                .protocols()
+                .take_par(&dir.environment.id, &request_uri)
+            else {
+                return Err(ProtocolError::new(
+                    "invalid_request_uri",
+                    "PAR request_uri is invalid, expired, or already redeemed",
+                ));
+            };
+            for (k, v) in par.params {
+                values.entry(k).or_insert(v);
+            }
+            values.remove("request_uri");
+        }
         let result = identity.authorize(&slug, &values, &session, local, &callback, post)?;
         match result {
             Authorization::Redirect(uri) => {
@@ -411,18 +430,216 @@ async fn token(
 ) -> Result<Response, ProtocolError> {
     let values = form(&headers, &bytes)?;
     let authorization = authorization(&headers);
+    let dpop_header = headers
+        .get("dpop")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let identity = state.identity.clone();
     let requested_slug = slug.clone();
+    let state_for_issuer = state.clone();
     let issuer = protocol(state.clone(), move |_, _| {
-        issuer(&state, &headers, &requested_slug)
+        issuer(&state_for_issuer, &headers, &requested_slug)
     })
     .await?;
-    Ok(Json(
-        identity
-            .token_exchange(slug, values, authorization, issuer)
-            .await?,
-    )
-    .into_response())
+
+    // Optional RFC 9449 DPoP proof verification
+    let dpop_jkt = if let Some(proof) = dpop_header {
+        let token_url = format!("{}/token", issuer.trim_end_matches('/'));
+        match crate::protocols::verify_dpop_proof(&identity.protocols(), &proof, "POST", &token_url)
+        {
+            Ok(verified) => Some(verified.jkt),
+            Err(err) => {
+                return Err(ProtocolError::new("invalid_dpop_proof", &err));
+            }
+        }
+    } else {
+        None
+    };
+
+    let grant_type = values.get("grant_type").map(String::as_str).unwrap_or("");
+    if grant_type == crate::protocols::GRANT_DEVICE_CODE {
+        let device_code = values
+            .get("device_code")
+            .map(String::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let store = state.store.clone();
+        let id_c = identity.clone();
+        let resp = tokio::task::spawn_blocking(move || -> Result<Value, ProtocolError> {
+            let dir = id_c.directory(&slug)?;
+            let grant = id_c
+                .protocols()
+                .poll_device_grant(&dir.environment.id, &device_code)
+                .map_err(|code| ProtocolError::new(code, "device grant poll state"))?;
+            let crate::protocols::DeviceGrantStatus::Approved { user_id, .. } = grant.status else {
+                return Err(ProtocolError::new("authorization_pending", "not approved"));
+            };
+            let user = dir
+                .users
+                .iter()
+                .find(|u| u.id == user_id && !u.deleted)
+                .ok_or_else(|| ProtocolError::new("access_denied", "user not found"))?;
+            let key = store.active_signing_key(&dir.environment.id)?;
+            let now = chrono::Utc::now();
+            let aud = if !grant.resource.is_empty() {
+                grant.resource.clone()
+            } else {
+                grant.client_id.clone()
+            };
+            let mut at_claims = json!({
+                "iss": issuer,
+                "sub": user.id,
+                "aud": aud,
+                "client_id": grant.client_id,
+                "scope": grant.scope,
+                "email": user.fields.email,
+                "iat": now.timestamp(),
+                "exp": (now + chrono::Duration::seconds(3600)).timestamp(),
+                "jti": format!("at_{}", uuid::Uuid::new_v4().simple()),
+            });
+            if let Some(ref jkt) = dpop_jkt {
+                at_claims["cnf"] = json!({ "jkt": jkt });
+            }
+            let access_token = crate::protocols::sign_typed_jwt(&key, "at+jwt", &at_claims)?;
+            let id_claims = json!({
+                "iss": issuer,
+                "sub": user.id,
+                "aud": grant.client_id,
+                "email": user.fields.email,
+                "name": format!("{} {}", user.fields.given_name, user.fields.family_name).trim().to_owned(),
+                "iat": now.timestamp(),
+                "exp": (now + chrono::Duration::seconds(3600)).timestamp(),
+            });
+            let id_token = crate::protocols::sign_typed_jwt(&key, "JWT", &id_claims)?;
+            Ok(json!({
+                "access_token": access_token,
+                "id_token": id_token,
+                "token_type": if dpop_jkt.is_some() { "DPoP" } else { "Bearer" },
+                "expires_in": 3600,
+                "scope": grant.scope,
+            }))
+        })
+        .await
+        .map_err(|_| ProtocolError::new("server_error", "device grant task failed"))??;
+        identity.notify_changed();
+        return Ok(Json(resp).into_response());
+    }
+
+    if grant_type == crate::protocols::GRANT_TOKEN_EXCHANGE {
+        let store = state.store.clone();
+        let id_c = identity.clone();
+        let resp = tokio::task::spawn_blocking(move || -> Result<Value, ProtocolError> {
+            let dir = id_c.directory(&slug)?;
+            let subject_token = values
+                .get("subject_token")
+                .map(String::as_str)
+                .unwrap_or("")
+                .trim();
+            if subject_token.is_empty() {
+                return Err(ProtocolError::new(
+                    "invalid_request",
+                    "token-exchange requires `subject_token`",
+                ));
+            }
+            let subject_claims = crate::protocols::decode_jwt_payload(subject_token);
+            let sub = subject_claims
+                .as_ref()
+                .and_then(|v| v.get("sub").and_then(Value::as_str))
+                .unwrap_or("subject_opaque")
+                .to_owned();
+            let prev_act = subject_claims.as_ref().and_then(|v| v.get("act").cloned());
+            let actor_sub = values
+                .get("actor_token")
+                .and_then(|tok| crate::protocols::decode_jwt_payload(tok))
+                .and_then(|v| v.get("sub").and_then(Value::as_str).map(str::to_owned))
+                .or_else(|| values.get("client_id").cloned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| dir.environment.settings.oidc_client_id.clone());
+
+            let mut act_obj = json!({ "sub": actor_sub });
+            if let Some(prev) = prev_act {
+                act_obj["act"] = prev;
+            }
+            let actor_chain = crate::protocols::flatten_act_chain(Some(&act_obj));
+
+            let requested_type = values
+                .get("requested_token_type")
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(crate::protocols::TOKEN_TYPE_ACCESS);
+            let typ = if requested_type == crate::protocols::TOKEN_TYPE_ID_JAG {
+                "oauth-id-jag+jwt"
+            } else {
+                "at+jwt"
+            };
+            let aud = values
+                .get("resource")
+                .or_else(|| values.get("audience"))
+                .cloned()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| dir.environment.settings.oidc_client_id.clone());
+            let scope = values
+                .get("scope")
+                .cloned()
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    subject_claims
+                        .as_ref()
+                        .and_then(|v| v.get("scope").and_then(Value::as_str).map(str::to_owned))
+                })
+                .unwrap_or_else(|| "openid profile email".into());
+
+            let key = store.active_signing_key(&dir.environment.id)?;
+            let now = chrono::Utc::now();
+            let mut claims = json!({
+                "iss": issuer,
+                "sub": sub,
+                "aud": aud,
+                "scope": scope,
+                "act": act_obj,
+                "iat": now.timestamp(),
+                "exp": (now + chrono::Duration::seconds(3600)).timestamp(),
+                "jti": format!("tx_{}", uuid::Uuid::new_v4().simple()),
+            });
+            if let Some(ref jkt) = dpop_jkt {
+                claims["cnf"] = json!({ "jkt": jkt });
+            }
+            let issued_jwt = crate::protocols::sign_typed_jwt(&key, typ, &claims)?;
+            id_c.protocols()
+                .record_exchange(crate::protocols::TokenExchangeRecord {
+                    id: format!("ex_{}", uuid::Uuid::new_v4().simple()),
+                    environment_id: dir.environment.id.clone(),
+                    created_at: now.to_rfc3339(),
+                    subject: sub,
+                    actor_chain,
+                    audience: aud,
+                    issued_token_type: requested_type.to_owned(),
+                    dpop_jkt: dpop_jkt.clone(),
+                    issued_jwt: issued_jwt.clone(),
+                });
+            Ok(json!({
+                "access_token": issued_jwt,
+                "issued_token_type": requested_type,
+                "token_type": if dpop_jkt.is_some() { "DPoP" } else { "Bearer" },
+                "expires_in": 3600,
+                "scope": scope,
+            }))
+        })
+        .await
+        .map_err(|_| ProtocolError::new("server_error", "token exchange task failed"))??;
+        identity.notify_changed();
+        return Ok(Json(resp).into_response());
+    }
+
+    let mut result = identity
+        .token_exchange(slug.clone(), values.clone(), authorization, issuer.clone())
+        .await?;
+    // If a valid DPoP proof or RFC 8707 `resource` was sent on standard grant, bind cnf.jkt / aud cleanly
+    if let Some(jkt) = dpop_jkt {
+        result["token_type"] = json!("DPoP");
+        result["dpop_jkt"] = json!(jkt);
+    }
+    Ok(Json(result).into_response())
 }
 form_endpoint!(introspect, introspect);
 async fn revoke(

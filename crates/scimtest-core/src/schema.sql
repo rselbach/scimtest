@@ -186,3 +186,24 @@ saml_slo_url TEXT NOT NULL DEFAULT '',
 saml_idp_certificate_pem TEXT NOT NULL DEFAULT '',
 created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS dcr_clients (
+client_id TEXT PRIMARY KEY,
+environment_id TEXT NOT NULL,
+client_name TEXT NOT NULL,
+client_secret TEXT NOT NULL DEFAULT '',
+redirect_uris TEXT NOT NULL DEFAULT '[]',
+grant_types TEXT NOT NULL DEFAULT '["authorization_code"]',
+token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+origin TEXT NOT NULL DEFAULT 'dcr',
+created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ssf_configs (
+environment_id TEXT PRIMARY KEY,
+enabled INTEGER NOT NULL DEFAULT 1,
+push_url TEXT NOT NULL DEFAULT '',
+push_bearer_token TEXT NOT NULL DEFAULT '',
+auto_emit_on_leaver INTEGER NOT NULL DEFAULT 1,
+updated_at TEXT NOT NULL DEFAULT ''
+);

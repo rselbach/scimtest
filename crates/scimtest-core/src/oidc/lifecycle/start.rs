@@ -211,6 +211,37 @@ impl Identity {
             revoke.detail = "OIDC is not enabled for this environment".into();
         }
         run.steps.push(revoke);
+        // Lifecycle 2.0: auto-emit signed SSF CAEP/RISC SETs on Leaver runs.
+        if let Ok(ssf_cfg) = self.0.store.ssf_config(id)
+            && ssf_cfg.enabled
+            && ssf_cfg.auto_emit_on_leaver
+            && !user.fields.email.trim().is_empty()
+        {
+            let issuer = format!("http://127.0.0.1:8080/oidc/{}", environment.slug);
+            for ev in [
+                crate::ssf::SsfEventType::SessionRevoked,
+                crate::ssf::SsfEventType::AccountDisabled,
+            ] {
+                if let Ok(rec) = self.0.ssf.emit(
+                    &self.0.store,
+                    id,
+                    &issuer,
+                    ev,
+                    &user.fields.email,
+                    "Lifecycle Leaver run",
+                ) && !ssf_cfg.push_url.trim().is_empty()
+                    && let Some(rt) = &self.0.runtime
+                {
+                    let ssf = self.0.ssf.clone();
+                    let cfg = ssf_cfg.clone();
+                    let eid = id.to_owned();
+                    rt.spawn(async move {
+                        let status = crate::ssf::deliver_push(&cfg, &rec.set_jwt).await;
+                        ssf.update_push_status(&eid, &rec.jti, status);
+                    });
+                }
+            }
+        }
         let mut pushes = Vec::new();
         if let Some(reason) = scim_skip(environment) {
             run.steps.push(LifecycleStep::new(

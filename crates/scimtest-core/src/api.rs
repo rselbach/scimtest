@@ -7,6 +7,7 @@ mod keys;
 mod lifecycle;
 mod oidc;
 mod playground;
+mod protocols;
 mod request;
 mod rp;
 mod saml;
@@ -57,7 +58,26 @@ use crate::{
 pub const PUBLIC_TUNNEL_ROUTES: &[(&[&str], &str)] = &[
     (&["GET"], "/oidc/{slug}/.well-known/openid-configuration"),
     (&["GET"], "/.well-known/openid-configuration/oidc/{slug}"),
+    (
+        &["GET"],
+        "/oidc/{slug}/.well-known/oauth-authorization-server",
+    ),
+    (
+        &["GET"],
+        "/oidc/{slug}/.well-known/oauth-protected-resource",
+    ),
+    (
+        &["GET"],
+        "/.well-known/oauth-protected-resource/oidc/{slug}",
+    ),
     (&["GET"], "/oidc/{slug}/jwks"),
+    (&["POST"], "/oidc/{slug}/register"),
+    (&["GET"], "/oidc/{slug}/cimd.json"),
+    (&["POST"], "/oidc/{slug}/par"),
+    (&["POST"], "/oidc/{slug}/device_authorization"),
+    (&["GET"], "/oidc/{slug}/device"),
+    (&["GET"], "/oidc/{slug}/.well-known/ssf-configuration"),
+    (&["POST"], "/oidc/{slug}/ssf/poll"),
     (&["GET", "POST"], "/oidc/{slug}/authorize"),
     (&["POST"], "/oidc/{slug}/token"),
     (&["GET", "POST"], "/oidc/{slug}/userinfo"),
@@ -82,6 +102,8 @@ pub const PUBLIC_TUNNEL_ROUTES: &[(&[&str], &str)] = &[
         &["GET", "PUT", "PATCH", "DELETE"],
         "/scim/v2/{slug}/Groups/{id}",
     ),
+    (&["POST"], "/scim/v2/{slug}/.search"),
+    (&["POST"], "/scim/v2/{slug}/Bulk"),
     (&["GET"], "/rp/{slug}/oidc/callback"),
     (&["GET"], "/rp/{slug}/saml/metadata"),
     (&["POST"], "/rp/{slug}/saml/acs"),
@@ -121,6 +143,7 @@ pub fn public_router(
         activation: None,
     };
     let protocols = oidc::router(state.clone())
+        .merge(protocols::router(state.clone()))
         .merge(saml::router(state.clone()))
         .merge(scim_server::router(state.clone()))
         .merge(rp::router(state.clone()));
@@ -168,6 +191,7 @@ macro_rules! api_routes {
                 .merge(lifecycle::router(state.clone()))
                 .merge(playground::router(state.clone()))
                 .merge(oidc::router(state.clone()))
+                .merge(protocols::router(state.clone()))
                 .merge(saml::router(state.clone()))
                 .merge(scim_server::router(state.clone()))
                 .merge(rp::router(state.clone()))

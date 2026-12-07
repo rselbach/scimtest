@@ -60,6 +60,8 @@ pub(super) fn router(state: ApiState) -> Router {
                 .patch(patch_group)
                 .delete(delete_group),
         )
+        .route("/scim/v2/{slug}/.search", axum::routing::post(scim_search))
+        .route("/scim/v2/{slug}/Bulk", axum::routing::post(scim_bulk))
         .layer(DefaultBodyLimit::max(4 << 20))
         .with_state(state)
 }
@@ -1140,4 +1142,267 @@ async fn delete_group(
         ),
     };
     finalize_scim_response(&state, &slug, "DELETE", &path, &headers, "", resp).await
+}
+
+#[derive(Default, Deserialize)]
+struct ScimSearchRequest {
+    #[serde(default)]
+    filter: String,
+    #[serde(default, rename = "startIndex")]
+    start_index: Option<usize>,
+    #[serde(default)]
+    count: Option<usize>,
+}
+
+async fn scim_search(
+    State(state): State<ApiState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = format!("/scim/v2/{slug}/.search");
+    let raw_body = String::from_utf8_lossy(&body).into_owned();
+    let gate = match check_server_access(&state, &slug, &headers).await {
+        Ok(g) => g,
+        Err(r) => {
+            return finalize_scim_response(&state, &slug, "POST", &path, &headers, &raw_body, r)
+                .await;
+        }
+    };
+    let req: ScimSearchRequest = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            let r = scim_json(
+                StatusCode::BAD_REQUEST,
+                scim_error(400, Some("invalidSyntax"), &format!("Invalid JSON: {err}")),
+                None,
+            );
+            return finalize_scim_response(&state, &slug, "POST", &path, &headers, &raw_body, r)
+                .await;
+        }
+    };
+    let base = base_scim_url(&state, &slug, &headers);
+    let store = state.store.clone();
+    let env_id = gate.env_id.clone();
+    let start_index = req.start_index.unwrap_or(1).max(1);
+    let count = req.count.unwrap_or(100).clamp(1, 200);
+    let filter = req.filter;
+
+    let result = tokio::task::spawn_blocking(move || -> Result<Value, Error> {
+        let dir = store.directory(&env_id)?;
+        let mut all: Vec<Value> = dir
+            .users
+            .iter()
+            .filter(|u| !u.deleted)
+            .map(|u| user_to_scim(u, &base).0)
+            .filter(|v| matches_filter(v, &filter))
+            .collect();
+        all.extend(
+            dir.groups
+                .iter()
+                .filter(|g| !g.deleted)
+                .map(|g| group_to_scim(g, &dir, &base).0)
+                .filter(|v| matches_filter(v, &filter)),
+        );
+        let total = all.len();
+        let page: Vec<Value> = all.into_iter().skip(start_index - 1).take(count).collect();
+        Ok(json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
+            "totalResults": total,
+            "startIndex": start_index,
+            "itemsPerPage": page.len(),
+            "Resources": page,
+        }))
+    })
+    .await;
+
+    let resp = match result {
+        Ok(Ok(val)) => scim_json(StatusCode::OK, val, None),
+        _ => scim_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            scim_error(500, None, "SCIM .search failed"),
+            None,
+        ),
+    };
+    finalize_scim_response(&state, &slug, "POST", &path, &headers, &raw_body, resp).await
+}
+
+async fn scim_bulk(
+    State(state): State<ApiState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = format!("/scim/v2/{slug}/Bulk");
+    let raw_body = String::from_utf8_lossy(&body).into_owned();
+    let gate = match check_server_access(&state, &slug, &headers).await {
+        Ok(g) => g,
+        Err(r) => {
+            return finalize_scim_response(&state, &slug, "POST", &path, &headers, &raw_body, r)
+                .await;
+        }
+    };
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            let r = scim_json(
+                StatusCode::BAD_REQUEST,
+                scim_error(400, Some("invalidSyntax"), &format!("Invalid JSON: {err}")),
+                None,
+            );
+            return finalize_scim_response(&state, &slug, "POST", &path, &headers, &raw_body, r)
+                .await;
+        }
+    };
+    let ops = parsed
+        .get("Operations")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let fail_on_errors = parsed
+        .get("failOnErrors")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let base = base_scim_url(&state, &slug, &headers);
+    let store = state.store.clone();
+    let env_id = gate.env_id.clone();
+    let preset = gate.cfg.preset;
+
+    let result = tokio::task::spawn_blocking(move || -> Value {
+        let mut results = Vec::new();
+        let mut errors = 0usize;
+        let mut bulk_map: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+
+        for op in ops.into_iter().take(100) {
+            if fail_on_errors > 0 && errors >= fail_on_errors {
+                break;
+            }
+            let method = op
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            let op_path = op
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let bulk_id = op.get("bulkId").and_then(Value::as_str).map(str::to_owned);
+            let mut data = op.get("data").cloned().unwrap_or(Value::Null);
+            // Resolve bulkId: references in data JSON
+            if !bulk_map.is_empty()
+                && let Ok(mut s) = serde_json::to_string(&data)
+            {
+                for (bid, rid) in &bulk_map {
+                    s = s.replace(&format!("bulkId:{bid}"), rid);
+                }
+                if let Ok(replaced) = serde_json::from_str::<Value>(&s) {
+                    data = replaced;
+                }
+            }
+
+            let (status, location, resp_err) = match (method.as_str(), op_path.as_str()) {
+                ("POST", "/Users") => {
+                    let mut warnings = Vec::new();
+                    match parse_user_input_from_scim(&data, preset, &mut warnings).and_then(
+                        |input| store.create_user(&env_id, input).map_err(|e| e.to_string()),
+                    ) {
+                        Ok(u) => {
+                            if let Some(ref bid) = bulk_id {
+                                bulk_map.insert(bid.clone(), u.id.clone());
+                            }
+                            (201u16, Some(format!("{base}/Users/{}", u.id)), None)
+                        }
+                        Err(e) => {
+                            errors += 1;
+                            (400, None, Some(scim_error(400, None, &e)))
+                        }
+                    }
+                }
+                ("POST", "/Groups") => {
+                    match parse_group_input_from_scim(&data).and_then(|input| {
+                        store
+                            .create_group(&env_id, input)
+                            .map_err(|e| e.to_string())
+                    }) {
+                        Ok(g) => {
+                            if let Some(ref bid) = bulk_id {
+                                bulk_map.insert(bid.clone(), g.id.clone());
+                            }
+                            (201, Some(format!("{base}/Groups/{}", g.id)), None)
+                        }
+                        Err(e) => {
+                            errors += 1;
+                            (400, None, Some(scim_error(400, None, &e)))
+                        }
+                    }
+                }
+                ("DELETE", p) if p.starts_with("/Users/") => {
+                    let id = p.trim_start_matches("/Users/");
+                    match store.delete_user(&env_id, id) {
+                        Ok(()) => (204, None, None),
+                        Err(e) => {
+                            errors += 1;
+                            (404, None, Some(scim_error(404, None, &e.to_string())))
+                        }
+                    }
+                }
+                ("DELETE", p) if p.starts_with("/Groups/") => {
+                    let id = p.trim_start_matches("/Groups/");
+                    match store.delete_group(&env_id, id) {
+                        Ok(()) => (204, None, None),
+                        Err(e) => {
+                            errors += 1;
+                            (404, None, Some(scim_error(404, None, &e.to_string())))
+                        }
+                    }
+                }
+                _ => {
+                    errors += 1;
+                    (
+                        400,
+                        None,
+                        Some(scim_error(
+                            400,
+                            None,
+                            &format!("Unsupported Bulk operation {method} {op_path}"),
+                        )),
+                    )
+                }
+            };
+
+            let mut entry = json!({
+                "method": method,
+                "status": status.to_string(),
+            });
+            if let Some(bid) = bulk_id {
+                entry["bulkId"] = json!(bid);
+            }
+            if let Some(loc) = location {
+                entry["location"] = json!(loc);
+            }
+            if let Some(err_val) = resp_err {
+                entry["response"] = err_val;
+            }
+            results.push(entry);
+        }
+
+        json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkResponse"],
+            "Operations": results,
+        })
+    })
+    .await;
+
+    let resp = match result {
+        Ok(val) => scim_json(StatusCode::OK, val, None),
+        Err(_) => scim_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            scim_error(500, None, "SCIM Bulk failed"),
+            None,
+        ),
+    };
+    finalize_scim_response(&state, &slug, "POST", &path, &headers, &raw_body, resp).await
 }

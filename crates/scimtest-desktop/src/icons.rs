@@ -127,6 +127,16 @@ pub static ARROWS_REVERSE: Icon = Icon {
     view: 16.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M3 5.5h10M10.5 3 13 5.5 10.5 8M13 10.5H3M5.5 8 3 10.5 5.5 13"/>"#,
 };
+pub static LAYERS: Icon = Icon {
+    name: "scimtest-layers",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 2 2 5.2 8 8.4l6-3.2L8 2ZM2 8.2 8 11.4l6-3.2M2 11.2 8 14.4l6-3.2"/>"#,
+};
+pub static TREE_BRANCH: Icon = Icon {
+    name: "scimtest-tree-branch",
+    view: 16.0,
+    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" cx="4" cy="3.5" r="1.5"/><circle fill="none" stroke="currentColor" stroke-width="1.5" cx="12" cy="8" r="1.5"/><circle fill="none" stroke="currentColor" stroke-width="1.5" cx="12" cy="12.5" r="1.5"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M4 5v7.5h6.5M4 8h6.5"/>"#,
+};
 pub static GITHUB: Icon = Icon {
     name: "scimtest-github",
     view: 24.0,

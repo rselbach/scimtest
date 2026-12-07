@@ -255,7 +255,7 @@ pub fn service_provider_config(cfg: &ScimServerConfig) -> Value {
         "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
         "documentationUri": "https://datatracker.ietf.org/doc/html/rfc7644",
         "patch": { "supported": cfg.preset.supports_patch() },
-        "bulk": { "supported": false, "maxOperations": 0, "maxPayloadSize": 0 },
+        "bulk": { "supported": true, "maxOperations": 100, "maxPayloadSize": 1048576 },
         "filter": { "supported": true, "maxResults": 200 },
         "changePassword": { "supported": false },
         "sort": { "supported": false },

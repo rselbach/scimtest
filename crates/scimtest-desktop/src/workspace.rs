@@ -10,6 +10,7 @@ mod lifecycle;
 mod oidc;
 mod palette;
 mod phase2;
+mod phase3;
 mod resilience;
 mod rows;
 mod saml;
@@ -43,6 +44,8 @@ pub enum Tab {
     Breakpoints,
     MockScim,
     ReverseRp,
+    Protocols,
+    Ldap,
 }
 
 /// Full-pane in-shell workspace panels (rendered inside `.workspace-panel`, not as modals).
@@ -212,6 +215,8 @@ pub struct Workspace {
     breakpoints: phase2::BreakpointsState,
     mock_scim: phase2::MockScimState,
     reverse_rp: phase2::ReverseRpState,
+    protocols: phase3::ProtocolsState,
+    ldap_ui: phase3::LdapUiState,
 }
 
 fn edit(value: &str) -> TextEdit {
@@ -311,10 +316,14 @@ impl Workspace {
             breakpoints: phase2::BreakpointsState::default(),
             mock_scim: phase2::MockScimState::default(),
             reverse_rp: phase2::ReverseRpState::default(),
+            protocols: phase3::ProtocolsState::default(),
+            ldap_ui: phase3::LdapUiState::default(),
         };
         view.refresh_breakpoints();
         view.refresh_mock_scim();
         view.refresh_reverse_rp();
+        view.refresh_protocols();
+        view.refresh_ldap();
         if let Some(failure) = failure {
             view.message = failure;
             view.failed = true;
@@ -446,12 +455,15 @@ impl Workspace {
                     if view.tab == Tab::ReverseRp {
                         view.refresh_reverse_rp();
                     }
+                    if view.tab == Tab::Protocols {
+                        view.refresh_protocols();
+                    }
                     let has_idp = view.directory().is_some_and(|directory| {
                         directory.environment.settings.supports_oidc()
                             || directory.environment.settings.supports_saml()
                     });
                     if !view.tab.shows_identity() && !has_idp {
-                        return view.tab == Tab::ReverseRp;
+                        return matches!(view.tab, Tab::ReverseRp | Tab::Protocols);
                     }
                     if view.busy {
                         view.identity_refresh_pending = true;
@@ -615,7 +627,9 @@ impl Workspace {
                 | Tab::Lab
                 | Tab::Breakpoints
                 | Tab::MockScim
-                | Tab::ReverseRp => BTreeSet::new(),
+                | Tab::ReverseRp
+                | Tab::Protocols
+                | Tab::Ldap => BTreeSet::new(),
             })
             .unwrap_or_default();
         self.selected_rows.retain(|id| valid.contains(id));
@@ -915,6 +929,8 @@ impl Workspace {
         self.resilience = Default::default();
         self.lifecycle = Default::default();
         self.refresh_mock_scim();
+        self.refresh_protocols();
+        self.refresh_ldap();
         if matches!(self.tab, Tab::Users | Tab::Groups)
             && self
                 .directory()
@@ -977,6 +993,12 @@ impl Workspace {
         }
         if tab == Tab::ReverseRp {
             self.refresh_reverse_rp();
+        }
+        if tab == Tab::Protocols {
+            self.refresh_protocols();
+        }
+        if tab == Tab::Ldap {
+            self.refresh_ldap();
         }
     }
 
@@ -1488,5 +1510,26 @@ pub const SCENES: &[Scene] = &[
         idp.saml_sso_url = "https://greendale.okta.com/app/greendale/sso/saml".into();
         let _ = s.store.save_external_idp(&idp);
         s.show_tab(Tab::ReverseRp);
+    }),
+    ("protocols-mcp", |s| {
+        s.protocols.subtab = phase3::ProtocolsSubtab::Mcp;
+        s.show_tab(Tab::Protocols);
+    }),
+    ("protocols-ssf", |s| {
+        s.protocols.subtab = phase3::ProtocolsSubtab::Ssf;
+        if let Some(id) = s.selected.clone() {
+            let _ = s.identity.ssf().emit(
+                &s.store,
+                &id,
+                "http://127.0.0.1:8080/oidc/greendale",
+                scimtest_core::ssf::SsfEventType::SessionRevoked,
+                "troy@greendale.edu",
+                "Lifecycle Leaver run",
+            );
+        }
+        s.show_tab(Tab::Protocols);
+    }),
+    ("ldap", |s| {
+        s.show_tab(Tab::Ldap);
     }),
 ];

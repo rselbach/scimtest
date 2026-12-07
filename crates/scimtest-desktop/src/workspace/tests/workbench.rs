@@ -283,3 +283,50 @@ fn mock_scim_and_reverse_rp_ui_save_and_clone_local_twin() {
     });
     assert_eq!(fixture.state().directories.len(), initial_envs + 1);
 }
+
+#[test]
+fn protocols_2026_and_ldap_ui_drive_device_flow_ssf_and_localhost_ldap() {
+    let mut fixture = super::oidc::identity_fixture();
+
+    // Protocols 2026 -> Device Flow Verification Card
+    fixture.click("nav-Protocols 2026");
+    fixture.settle();
+    assert_eq!(fixture.state().tab, Tab::Protocols);
+    assert!(fixture.has("proto-mcp-endpoints"));
+
+    fixture.click("proto-tab-device");
+    fixture.settle();
+    fixture.click("dev-start-test");
+    fixture.settle();
+    assert_eq!(fixture.state().protocols.device_grants.len(), 1);
+    let user_code = fixture.state().protocols.device_grants[0].user_code.clone();
+    fixture.click(&format!("dev-approve-{user_code}"));
+    fixture.settle();
+    assert!(matches!(
+        fixture.state().protocols.device_grants[0].status,
+        scimtest_core::protocols::DeviceGrantStatus::Approved { .. }
+    ));
+
+    // Protocols 2026 -> SSF / CAEP Emit Signed SET
+    fixture.click("proto-tab-ssf");
+    fixture.settle();
+    fixture.click("ssf-emit-btn");
+    fixture.wait("SSF SET emitted", |s| !s.protocols.ssf_events.is_empty());
+    assert_eq!(fixture.state().protocols.ssf_events.len(), 1);
+
+    // Localhost Read-Only LDAPv3 Facade -> start on ephemeral port 0 -> verify live DIT & stop cleanly
+    fixture.click("nav-LDAP Facade");
+    fixture.settle();
+    assert_eq!(fixture.state().tab, Tab::Ldap);
+    fixture.rt.state.ldap_ui.port_input = rune::TextEdit::new("0");
+    fixture.frame();
+    fixture.click("ldap-toggle-btn");
+    fixture.settle();
+    assert!(fixture.state().ldap_ui.status.running);
+    assert!(fixture.state().ldap_ui.status.port > 0);
+    assert!(!fixture.state().ldap_ui.dit_entries.is_empty());
+
+    fixture.click("ldap-toggle-btn");
+    fixture.settle();
+    assert!(!fixture.state().ldap_ui.status.running);
+}

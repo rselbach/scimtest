@@ -111,8 +111,14 @@ fn schema_v8_database_migrates_automatically_to_v9_with_safety_copy_and_zero_dat
     let version: i64 = upgraded
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 10);
-    for table in ["lab_keys", "scim_server_configs", "external_idps"] {
+    assert_eq!(version, 11);
+    for table in [
+        "lab_keys",
+        "scim_server_configs",
+        "external_idps",
+        "dcr_clients",
+        "ssf_configs",
+    ] {
         let exists: bool = upgraded
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
@@ -176,7 +182,7 @@ fn schema_v9_database_migrates_automatically_to_v10_preserving_lab_keys() {
         upgraded
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        10
+        11
     );
     let backups: Vec<_> = std::fs::read_dir(temporary.path().join("backups"))
         .unwrap()

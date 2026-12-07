@@ -89,6 +89,9 @@ struct Inner {
     intercept: crate::intercept::InterceptGate,
     scim_server: crate::scim::server::ScimServerRuntime,
     rp: crate::rp::RpRuntime,
+    protocols: crate::protocols::ProtocolRuntime,
+    ssf: crate::ssf::SsfRuntime,
+    ldap: crate::ldap::LdapService,
     memory: Mutex<Memory>,
     revision: tokio::sync::watch::Sender<u64>,
     runtime: Option<tokio::runtime::Handle>,
@@ -183,6 +186,9 @@ impl Identity {
             intercept: crate::intercept::InterceptGate::new(),
             scim_server: crate::scim::server::ScimServerRuntime::new(),
             rp: crate::rp::RpRuntime::new(),
+            protocols: crate::protocols::ProtocolRuntime::new(),
+            ssf: crate::ssf::SsfRuntime::new(),
+            ldap: crate::ldap::LdapService::new(),
             revision: revision.clone(),
             runtime: tokio::runtime::Handle::try_current().ok(),
             memory: Mutex::new(Memory {
@@ -209,6 +215,15 @@ impl Identity {
     }
     pub fn rp(&self) -> crate::rp::RpRuntime {
         self.0.rp.clone()
+    }
+    pub fn protocols(&self) -> crate::protocols::ProtocolRuntime {
+        self.0.protocols.clone()
+    }
+    pub fn ssf(&self) -> crate::ssf::SsfRuntime {
+        self.0.ssf.clone()
+    }
+    pub fn ldap(&self) -> crate::ldap::LdapService {
+        self.0.ldap.clone()
     }
     pub fn notify_changed(&self) {
         self.0.revision.send_modify(|v| *v = v.wrapping_add(1));

@@ -991,6 +991,27 @@ impl Workspace {
                         ui,
                     ),
                 )
+                .child(self.navigation_item(
+                    Tab::Protocols,
+                    "Protocols 2026",
+                    &icons::LAYERS,
+                    None,
+                    in_tab && self.tab == Tab::Protocols,
+                    ui,
+                ))
+                .child(
+                    self.navigation_item(
+                        Tab::Ldap,
+                        "LDAP Facade",
+                        &icons::TREE_BRANCH,
+                        self.ldap_ui
+                            .status
+                            .running
+                            .then(|| badge_pill("Live", p.success_soft, p.success, None, ui)),
+                        in_tab && self.tab == Tab::Ldap,
+                        ui,
+                    ),
+                )
                 .child(sidebar_action(
                     "environment-settings",
                     "Set up this environment",
@@ -1568,6 +1589,16 @@ impl Workspace {
                 "Test external IdPs (Okta, Entra, Auth0, Keycloak, or local self-loop), auto-dissect responses, and clone local twins."
                     .into(),
             ),
+            Tab::Protocols => (
+                "Protocols 2026",
+                &icons::LAYERS,
+                format!("MCP OAuth & CIMD, Device Flow Verification, RFC 8693 Token Exchange & DPoP, and SSF/CAEP for {environment}."),
+            ),
+            Tab::Ldap => (
+                "Read-Only LDAPv3 Facade",
+                &icons::TREE_BRANCH,
+                format!("Localhost-only (127.0.0.1) LDAPv3 server projecting {environment}'s live SQLite users & groups."),
+            ),
         };
         page_header(title, subtitle, glyph, self.header_actions(ui, layer), ui)
     }
@@ -1638,7 +1669,13 @@ impl Workspace {
                     status_pill("Not recording", p.muted, ui)
                 }
             }
-            Tab::Lifecycle | Tab::Lab | Tab::Breakpoints | Tab::MockScim | Tab::ReverseRp => el(),
+            Tab::Lifecycle
+            | Tab::Lab
+            | Tab::Breakpoints
+            | Tab::MockScim
+            | Tab::ReverseRp
+            | Tab::Protocols
+            | Tab::Ldap => el(),
         }
     }
 
@@ -1653,6 +1690,8 @@ impl Workspace {
             Tab::Breakpoints => self.breakpoints_page(ui),
             Tab::MockScim => self.mock_scim_page(ui, layer),
             Tab::ReverseRp => self.reverse_rp_page(ui, layer),
+            Tab::Protocols => self.protocols_page(ui, layer),
+            Tab::Ldap => self.ldap_page(ui),
             Tab::Users | Tab::Groups | Tab::Environments => self.table(ui, layer),
         }
     }
