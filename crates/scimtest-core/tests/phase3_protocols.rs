@@ -27,6 +27,67 @@ async fn spawn_local(store: Store, identity: Identity) -> String {
     format!("http://{addr}")
 }
 
+fn ber_element_len(buf: &[u8]) -> Option<(usize, usize)> {
+    if buf.len() < 2 {
+        return None;
+    }
+    let first = buf[1];
+    if first < 0x80 {
+        let len = first as usize;
+        let total = 2 + len;
+        (buf.len() >= total).then_some((2, total))
+    } else {
+        let count = (first & 0x7F) as usize;
+        if count == 0 || count > 4 || buf.len() < 2 + count {
+            return None;
+        }
+        let mut len = 0usize;
+        for &b in &buf[2..2 + count] {
+            len = (len << 8) | (b as usize);
+        }
+        let header = 2 + count;
+        let total = header + len;
+        (buf.len() >= total).then_some((header, total))
+    }
+}
+
+fn ldap_op_tag(msg: &[u8]) -> Option<u8> {
+    let (hdr, _) = ber_element_len(msg)?;
+    let body = msg.get(hdr..)?;
+    if body.first().copied() != Some(0x02) {
+        return None;
+    }
+    let (_, id_total) = ber_element_len(body)?;
+    body.get(id_total).copied()
+}
+
+async fn read_ldap_message(tcp: &mut tokio::net::TcpStream, pending: &mut Vec<u8>) -> Vec<u8> {
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some((_, total)) = ber_element_len(pending) {
+            return pending.drain(..total).collect();
+        }
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), tcp.read(&mut chunk))
+            .await
+            .expect("timed out waiting for LDAP message")
+            .unwrap();
+        assert!(n > 0, "unexpected EOF waiting for LDAP message");
+        pending.extend_from_slice(&chunk[..n]);
+    }
+}
+
+async fn read_ldap_search(tcp: &mut tokio::net::TcpStream, pending: &mut Vec<u8>) -> Vec<u8> {
+    let mut all = Vec::new();
+    loop {
+        let msg = read_ldap_message(tcp, pending).await;
+        let op = ldap_op_tag(&msg);
+        all.extend_from_slice(&msg);
+        if op == Some(0x65) {
+            return all;
+        }
+    }
+}
+
 #[tokio::test]
 async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ldap() {
     let dir = tempfile::tempdir().unwrap();
@@ -422,13 +483,13 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", ldap_status.port))
         .await
         .unwrap();
+    let mut pending = Vec::new();
     // Bind with wrong password -> result code 49
     tcp.write_all(&client_wire::bind_request(1, &ldap_status.bind_dn, "wrong"))
         .await
         .unwrap();
-    let mut rbuf = [0u8; 4096];
-    let n = tcp.read(&mut rbuf).await.unwrap();
-    assert!(rbuf[..n].windows(3).any(|w| w == [0x0A, 0x01, 49]));
+    let bind_bad = read_ldap_message(&mut tcp, &mut pending).await;
+    assert!(bind_bad.windows(3).any(|w| w == [0x0A, 0x01, 49]));
 
     // Bind with right password -> result code 0
     tcp.write_all(&client_wire::bind_request(
@@ -438,8 +499,8 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     ))
     .await
     .unwrap();
-    let n = tcp.read(&mut rbuf).await.unwrap();
-    assert!(rbuf[..n].windows(3).any(|w| w == [0x0A, 0x01, 0]));
+    let bind_ok = read_ldap_message(&mut tcp, &mut pending).await;
+    assert!(bind_ok.windows(3).any(|w| w == [0x0A, 0x01, 0]));
 
     // Search for Pierce -> reflects active=true (userAccountControl=512) & memberOf Hawthorne Wipes!
     tcp.write_all(&client_wire::search_eq(
@@ -451,9 +512,8 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     ))
     .await
     .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    let n = tcp.read(&mut rbuf).await.unwrap();
-    let wire_str = String::from_utf8_lossy(&rbuf[..n]);
+    let search1 = read_ldap_search(&mut tcp, &mut pending).await;
+    let wire_str = String::from_utf8_lossy(&search1);
     assert!(wire_str.contains("pierce@greendale.edu"));
     assert!(wire_str.contains("512"));
     assert!(wire_str.contains("Hawthorne Wipes"));
@@ -486,9 +546,8 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     ))
     .await
     .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    let n = tcp.read(&mut rbuf).await.unwrap();
-    let wire_str2 = String::from_utf8_lossy(&rbuf[..n]);
+    let search2 = read_ldap_search(&mut tcp, &mut pending).await;
+    let wire_str2 = String::from_utf8_lossy(&search2);
     assert!(wire_str2.contains("514"));
 
     identity.ldap().stop();

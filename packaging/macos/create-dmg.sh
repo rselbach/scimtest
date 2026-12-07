@@ -38,9 +38,16 @@ main() {
 
   ditto "${app_path}" "${stage_dir}/scimtest.app"
   ln -s /Applications "${stage_dir}/Applications"
+
+  local staged_kb
+  staged_kb="$(du -skP "${stage_dir}" | awk '{print $1}')"
+  local dmg_size_mb=$(( (staged_kb / 1024) * 3 / 2 + 64 ))
+
   hdiutil create \
     -volname scimtest \
     -srcfolder "${stage_dir}" \
+    -size "${dmg_size_mb}m" \
+    -fs HFS+ \
     -format UDZO \
     "${output_path}"
 }

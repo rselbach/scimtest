@@ -496,12 +496,13 @@ async fn handle_connection(
                         Vec::new()
                     };
 
+                    let mut response_wire = Vec::new();
                     for entry in &matched {
-                        let wire = encode_search_entry(msg_id, entry, &req.attrs);
-                        stream.write_all(&wire).await?;
+                        response_wire
+                            .extend_from_slice(&encode_search_entry(msg_id, entry, &req.attrs));
                     }
-                    let done = encode_ldap_result(msg_id, 0x65, 0, "", "");
-                    stream.write_all(&done).await?;
+                    response_wire.extend_from_slice(&encode_ldap_result(msg_id, 0x65, 0, "", ""));
+                    stream.write_all(&response_wire).await?;
                     service.log_query("SEARCH", &req.base_dn, &filter_str, matched.len(), 0);
                 }
                 // ExtendedRequest (APPLICATION 23) — WhoAmI
