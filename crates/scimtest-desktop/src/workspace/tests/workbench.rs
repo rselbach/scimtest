@@ -592,3 +592,63 @@ fn sidebar_mode_rail_switches_context_remembers_tabs_and_opens_palette() {
     fixture.click("sidebar-command-palette");
     assert!(fixture.state().palette_open);
 }
+
+#[test]
+fn command_palette_navigates_with_arrow_keys_and_runs_selected_match() {
+    let mut fixture = super::oidc::identity_fixture();
+    let p = crate::theme::Palette::get(true);
+    let item_fill = |fixture: &Fixture, key: &str| {
+        fixture
+            .rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
+            .unwrap_or_else(|| panic!("missing palette item {key}"))
+            .fill
+    };
+
+    fixture.click("command-palette-trigger");
+    fixture.settle();
+    assert!(fixture.state().palette_open);
+    assert_eq!(fixture.state().palette_selected, 0);
+
+    fixture.press(rune::Key::Down);
+    assert_eq!(fixture.state().palette_selected, 1);
+    fixture.press(rune::Key::Down);
+    assert_eq!(fixture.state().palette_selected, 2);
+    fixture.press(rune::Key::Up);
+    assert_eq!(fixture.state().palette_selected, 1);
+    fixture.press(rune::Key::Up);
+    assert_eq!(fixture.state().palette_selected, 0);
+
+    fixture.press(rune::Key::Up);
+    assert!(fixture.state().palette_selected > 0);
+    fixture.press(rune::Key::Down);
+    assert_eq!(fixture.state().palette_selected, 0);
+
+    fixture.type_text("Inspector");
+    assert_eq!(fixture.state().palette_selected, 0);
+    assert_eq!(
+        item_fill(&fixture, "palette-item-page-Oidc"),
+        p.accent.alpha(0.12)
+    );
+    assert_eq!(
+        item_fill(&fixture, "palette-item-page-Saml"),
+        rune::Color::TRANSPARENT
+    );
+
+    fixture.press(rune::Key::Down);
+    assert_eq!(fixture.state().palette_selected, 1);
+    assert_eq!(
+        item_fill(&fixture, "palette-item-page-Oidc"),
+        rune::Color::TRANSPARENT
+    );
+    assert_eq!(
+        item_fill(&fixture, "palette-item-page-Saml"),
+        p.accent.alpha(0.12)
+    );
+
+    fixture.press(rune::Key::Enter);
+    assert!(!fixture.state().palette_open);
+    assert_eq!(fixture.state().tab, Tab::Saml);
+}

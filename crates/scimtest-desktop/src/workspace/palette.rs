@@ -1,4 +1,4 @@
-use rune::{Cursor, El, ScrollSpec, Tx, col, el, row};
+use rune::{Cursor, El, Key, KeyEvent, Mods, ScrollSpec, Tx, col, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, ScrollBar, TextInput, search::Fold};
 
 use super::{
@@ -29,11 +29,13 @@ impl Workspace {
         self.palette_open = true;
         self.palette_query.text.clear();
         self.palette_query.focused = true;
+        self.palette_selected = 0;
     }
 
     pub(crate) fn close_palette(&mut self) {
         self.palette_open = false;
         self.palette_query.focused = false;
+        self.palette_selected = 0;
     }
 
     fn palette_entries(&self) -> Vec<PaletteEntry> {
@@ -463,17 +465,44 @@ impl Workspace {
         entries
     }
 
-    pub(super) fn run_top_palette_match(&mut self, tx: &mut Tx) {
-        let query = self.palette_query.text.trim().to_owned();
+    fn filtered_palette_entries(&self) -> Vec<PaletteEntry> {
+        let query = self.palette_query.text.trim();
         let fold = Fold::default();
-        let mut entries = self.palette_entries();
-        entries.retain(|entry| {
-            fold.contains(&entry.title, &query)
-                || fold.contains(&entry.subtitle, &query)
-                || fold.contains(entry.category, &query)
-        });
-        if let Some(first) = entries.into_iter().next() {
-            (first.run)(self, tx);
+        self.palette_entries()
+            .into_iter()
+            .filter(|entry| {
+                fold.contains(&entry.title, query)
+                    || fold.contains(&entry.subtitle, query)
+                    || fold.contains(entry.category, query)
+            })
+            .take(24)
+            .collect()
+    }
+
+    pub(super) fn move_palette_selection(&mut self, delta: isize, tx: &mut Tx) {
+        let matches = self.filtered_palette_entries();
+        if matches.is_empty() {
+            self.palette_selected = 0;
+            return;
+        }
+        let len = matches.len();
+        let current = self.palette_selected.min(len - 1);
+        let next = (current as isize + delta).rem_euclid(len as isize) as usize;
+        self.palette_selected = next;
+        tx.scroll_into_view_in(
+            "palette-scroll",
+            format!("palette-item-{}", matches[next].id),
+        );
+    }
+
+    pub(super) fn run_selected_palette_match(&mut self, tx: &mut Tx) {
+        let matches = self.filtered_palette_entries();
+        if matches.is_empty() {
+            return;
+        }
+        let idx = self.palette_selected.min(matches.len() - 1);
+        if let Some(entry) = matches.into_iter().nth(idx) {
+            (entry.run)(self, tx);
         }
     }
 
@@ -483,26 +512,27 @@ impl Workspace {
         }
         let p = ui.p;
         let k = &ui.k;
-        let query = self.palette_query.text.trim();
-        let fold = Fold::default();
-        let matches: Vec<PaletteEntry> = self
-            .palette_entries()
-            .into_iter()
-            .filter(|entry| {
-                fold.contains(&entry.title, query)
-                    || fold.contains(&entry.subtitle, query)
-                    || fold.contains(entry.category, query)
-            })
-            .take(24)
-            .collect();
+        let matches = self.filtered_palette_entries();
+        let selected_idx = if matches.is_empty() {
+            0
+        } else {
+            self.palette_selected.min(matches.len() - 1)
+        };
+        let active_key = matches
+            .get(selected_idx)
+            .map(|entry| format!("palette-item-{}", entry.id));
 
         let search_box = col().w_full().px(16.0).py(12.0).child(
             TextInput::new(&self.palette_query)
                 .width(None)
                 .label("Command palette search")
                 .placeholder("Jump to page, environment, user, or workbench action…")
+                .active_descendant(active_key)
                 .on_edit(|s: &mut Workspace| &mut s.palette_query)
-                .on_submit(|s: &mut Workspace, tx: &mut Tx| s.run_top_palette_match(tx))
+                .on_change(|s: &mut Workspace, _| {
+                    s.palette_selected = 0;
+                })
+                .on_submit(|s: &mut Workspace, tx: &mut Tx| s.run_selected_palette_match(tx))
                 .build(k)
                 .key("palette-search"),
         );
@@ -519,10 +549,12 @@ impl Workspace {
         } else {
             for (idx, entry) in matches.into_iter().enumerate() {
                 let run = entry.run;
+                let is_selected = idx == selected_idx;
                 let mut row_el = row()
                     .key(format!("palette-item-{}", entry.id))
                     .role("button")
                     .label(entry.title.clone())
+                    .checked(is_selected)
                     .focusable(true)
                     .w_full()
                     .px(10.0)
@@ -530,12 +562,19 @@ impl Workspace {
                     .gap(10.0)
                     .center_y()
                     .radius(8.0)
-                    .fill(if idx == 0 {
+                    .border(
+                        1.0,
+                        if is_selected {
+                            p.accent.alpha(0.35)
+                        } else {
+                            rune::Color::TRANSPARENT
+                        },
+                    )
+                    .fill(if is_selected {
                         p.accent.alpha(0.12)
                     } else {
                         rune::Color::TRANSPARENT
                     })
-                    .hover(p.fill_subtle)
                     .cursor(Cursor::Pointer)
                     .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| run(s, tx))
                     .child(badge_pill(
@@ -553,6 +592,9 @@ impl Workspace {
                             .child(font_text(entry.title, 13.0, SEMIBOLD, p.strong, ui).truncate())
                             .child(font_text(entry.subtitle, 11.5, 400.0, p.muted, ui).truncate()),
                     );
+                if !is_selected {
+                    row_el = row_el.hover(p.fill_subtle);
+                }
                 if !entry.shortcut.is_empty() {
                     row_el = row_el.child(badge_pill(
                         entry.shortcut,
@@ -567,6 +609,7 @@ impl Workspace {
         }
 
         let scroll = col()
+            .key("palette-scroll")
             .w_full()
             .max_h(360.0)
             .scroll(ScrollSpec {
@@ -582,7 +625,7 @@ impl Workspace {
             .gap(12.0)
             .center_y()
             .child(font_text(
-                "Enter to run top match · Esc to close",
+                "↑↓ to navigate · Enter to run · Esc to close",
                 11.5,
                 400.0,
                 p.muted,
@@ -598,18 +641,38 @@ impl Workspace {
                     .key("palette-close"),
             );
 
+        let body = col()
+            .w_full()
+            .on_key_preview(|s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx| {
+                if ev.mods != Mods::default() {
+                    return false;
+                }
+                match ev.key {
+                    Key::Down => {
+                        s.move_palette_selection(1, tx);
+                        true
+                    }
+                    Key::Up => {
+                        s.move_palette_selection(-1, tx);
+                        true
+                    }
+                    _ => false,
+                }
+            })
+            .child(rule(p))
+            .child(search_box)
+            .child(rule(p))
+            .child(scroll)
+            .child(rule(p))
+            .child(footer);
+
         Dialog::new("command-palette", "Command Palette")
             .open(self.palette_open)
             .description("Quickly navigate or run any desktop workbench action.")
             .width(560.0)
             .fit()
             .on_close(|s: &mut Workspace| s.close_palette())
-            .child(rule(p))
-            .child(search_box)
-            .child(rule(p))
-            .child(scroll)
-            .child(rule(p))
-            .child(footer)
+            .child(body)
             .build(k, layer);
     }
 }
