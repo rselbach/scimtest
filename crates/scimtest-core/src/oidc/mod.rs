@@ -86,6 +86,9 @@ pub struct Identity(Arc<Inner>);
 struct Inner {
     store: Store,
     diagnostics: crate::diagnostics::Diagnostics,
+    intercept: crate::intercept::InterceptGate,
+    scim_server: crate::scim::server::ScimServerRuntime,
+    rp: crate::rp::RpRuntime,
     memory: Mutex<Memory>,
     revision: tokio::sync::watch::Sender<u64>,
     runtime: Option<tokio::runtime::Handle>,
@@ -177,6 +180,9 @@ impl Identity {
         let identity = Self(Arc::new(Inner {
             store,
             diagnostics: crate::diagnostics::Diagnostics::default(),
+            intercept: crate::intercept::InterceptGate::new(),
+            scim_server: crate::scim::server::ScimServerRuntime::new(),
+            rp: crate::rp::RpRuntime::new(),
             revision: revision.clone(),
             runtime: tokio::runtime::Handle::try_current().ok(),
             memory: Mutex::new(Memory {
@@ -194,6 +200,18 @@ impl Identity {
     }
     pub fn diagnostics(&self) -> crate::diagnostics::Diagnostics {
         self.0.diagnostics.clone()
+    }
+    pub fn intercept(&self) -> crate::intercept::InterceptGate {
+        self.0.intercept.clone()
+    }
+    pub fn scim_server(&self) -> crate::scim::server::ScimServerRuntime {
+        self.0.scim_server.clone()
+    }
+    pub fn rp(&self) -> crate::rp::RpRuntime {
+        self.0.rp.clone()
+    }
+    pub fn notify_changed(&self) {
+        self.0.revision.send_modify(|v| *v = v.wrapping_add(1));
     }
     fn memory(&self) -> Result<MutexGuard<'_, Memory>> {
         self.0.memory.lock().map_err(|_| Error::Lock.into())

@@ -54,13 +54,65 @@ pub(super) async fn protocol_boundary(
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
-    let path = request
-        .uri()
-        .path()
-        .split('/')
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let req_method = request.method().to_string();
+    let req_path = request.uri().path().to_owned();
+    let path = req_path.split('/').map(str::to_owned).collect::<Vec<_>>();
     let mut response = next.run(request).await;
+    if let Some((stage, slug)) =
+        crate::intercept::BreakpointStage::from_request_path(&req_method, &req_path)
+    {
+        let gate = state.identity.intercept();
+        if gate.snapshot().enabled {
+            let (mut parts, body) = response.into_parts();
+            let raw = axum::body::to_bytes(body, 4 << 20)
+                .await
+                .unwrap_or_default();
+            let ct = parts
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/octet-stream")
+                .to_owned();
+            let body_text = String::from_utf8_lossy(&raw).into_owned();
+            let action = gate
+                .maybe_pause(
+                    stage,
+                    &slug,
+                    &req_method,
+                    &req_path,
+                    parts.status.as_u16(),
+                    &ct,
+                    body_text,
+                    state.tunneled,
+                )
+                .await;
+            response = match action {
+                crate::intercept::InterceptAction::ResumeOriginal => {
+                    Response::from_parts(parts, axum::body::Body::from(raw))
+                }
+                crate::intercept::InterceptAction::ResumeEdited { status, body } => {
+                    if let Some(code) = status
+                        && let Ok(parsed) = StatusCode::from_u16(code)
+                    {
+                        parts.status = parsed;
+                    }
+                    parts.headers.remove(header::CONTENT_LENGTH);
+                    Response::from_parts(parts, axum::body::Body::from(body))
+                }
+                crate::intercept::InterceptAction::Abort { status, message } => {
+                    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+                    (
+                        code,
+                        Json(json!({
+                            "error": "breakpoint_aborted",
+                            "error_description": message,
+                        })),
+                    )
+                        .into_response()
+                }
+            };
+        }
+    }
     if let Some(failure) = response.extensions().get::<Failure>().cloned() {
         let identity = state.identity.clone();
         if let (Some(slug), Some(stage)) = (path.get(2), path.get(3)) {

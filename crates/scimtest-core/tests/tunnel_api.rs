@@ -473,10 +473,40 @@ async fn public_router_exposes_exact_tunnel_routes_and_blocks_local_routes() {
         .unwrap();
     app.wait(|snapshot| snapshot.connected).await;
 
+    // Opt-in surfaces (Mock SCIM Server & Reverse RP/SP) must fail closed (404) by default
+    for opt_in_off in [
+        "/greendale/scim/v2/greendale/ServiceProviderConfig",
+        "/greendale/scim/v2/greendale/Users",
+        "/greendale/rp/greendale/saml/metadata",
+    ] {
+        let (status, _, _) = public(&mut server, "GET", opt_in_off, "203.0.113.7").await;
+        assert_eq!(
+            status, 404,
+            "expected loopback-only default 404 for {opt_in_off}"
+        );
+    }
+
+    // Explicitly opt-in Mock SCIM Server (with mandatory bearer token) & Reverse RP for tunnel route coverage
+    let mut scim_cfg = scimtest_core::scim::server::ScimServerConfig::default_for(&environment.id);
+    scim_cfg.enabled = true;
+    scim_cfg.tunnel_exposed = true;
+    scim_cfg.bearer_token = "greendale-tunnel-scim-secret".into();
+    app.runtime
+        .store
+        .save_scim_server_config(&scim_cfg)
+        .unwrap();
+
+    let mut ext_idp = scimtest_core::rp::ExternalIdp::new_draft("Greendale External");
+    ext_idp.slug = "greendale".into();
+    ext_idp.protocol = "both".into();
+    ext_idp.tunnel_exposed = true;
+    app.runtime.store.save_external_idp(&ext_idp).unwrap();
+
     for (methods, template) in scimtest_core::api::PUBLIC_TUNNEL_ROUTES {
         let path = template
             .replace("{slug}", "greendale")
-            .replace("{oid}", "00000000-0000-0000-0000-000000000000");
+            .replace("{oid}", "00000000-0000-0000-0000-000000000000")
+            .replace("{id}", "user_troy");
         let tunneled = format!("/greendale{path}");
         for method in *methods {
             let (status, _, _) = public(&mut server, method, &tunneled, "203.0.113.7").await;

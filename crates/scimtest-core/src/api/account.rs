@@ -142,6 +142,11 @@ pub(super) async fn public_boundary(
     if matches!(
         (segments.get(1), segments.get(3)),
         (Some(&"oidc"), Some(&"authorize")) | (Some(&"saml"), Some(&"sso"))
+    ) || matches!(
+        (segments.get(1), segments.get(3), segments.get(4)),
+        (Some(&"rp"), Some(&"oidc"), Some(&"callback"))
+            | (Some(&"rp"), Some(&"saml"), Some(&"acs"))
+            | (Some(&"rp"), Some(&"saml"), Some(&"slo"))
     ) {
         let visitor = request
             .headers()

@@ -8,9 +8,11 @@ mod lifecycle;
 mod oidc;
 mod playground;
 mod request;
+mod rp;
 mod saml;
 mod scenarios;
 mod scim;
+mod scim_server;
 mod traffic;
 use account::{account, account_logout, account_retry, account_start, tunnel, tunnel_retry};
 use identity::{
@@ -67,6 +69,23 @@ pub const PUBLIC_TUNNEL_ROUTES: &[(&[&str], &str)] = &[
     (&["GET"], "/saml/{slug}/certificate.pem"),
     (&["GET", "POST"], "/saml/{slug}/sso"),
     (&["GET", "POST"], "/saml/{slug}/slo"),
+    (&["GET"], "/scim/v2/{slug}/ServiceProviderConfig"),
+    (&["GET"], "/scim/v2/{slug}/Schemas"),
+    (&["GET"], "/scim/v2/{slug}/ResourceTypes"),
+    (&["GET", "POST"], "/scim/v2/{slug}/Users"),
+    (
+        &["GET", "PUT", "PATCH", "DELETE"],
+        "/scim/v2/{slug}/Users/{id}",
+    ),
+    (&["GET", "POST"], "/scim/v2/{slug}/Groups"),
+    (
+        &["GET", "PUT", "PATCH", "DELETE"],
+        "/scim/v2/{slug}/Groups/{id}",
+    ),
+    (&["GET"], "/rp/{slug}/oidc/callback"),
+    (&["GET"], "/rp/{slug}/saml/metadata"),
+    (&["POST"], "/rp/{slug}/saml/acs"),
+    (&["GET", "POST"], "/rp/{slug}/saml/slo"),
 ];
 
 #[derive(Clone)]
@@ -101,7 +120,10 @@ pub fn public_router(
         diagnostics,
         activation: None,
     };
-    let protocols = oidc::router(state.clone()).merge(saml::router(state.clone()));
+    let protocols = oidc::router(state.clone())
+        .merge(saml::router(state.clone()))
+        .merge(scim_server::router(state.clone()))
+        .merge(rp::router(state.clone()));
     Router::new()
         .fallback_service(protocols)
         .layer(middleware::from_fn_with_state(
@@ -147,6 +169,8 @@ macro_rules! api_routes {
                 .merge(playground::router(state.clone()))
                 .merge(oidc::router(state.clone()))
                 .merge(saml::router(state.clone()))
+                .merge(scim_server::router(state.clone()))
+                .merge(rp::router(state.clone()))
                 .layer(middleware::from_fn_with_state(state, account::local_boundary))
         }
 

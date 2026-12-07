@@ -9,6 +9,7 @@ mod lab;
 mod lifecycle;
 mod oidc;
 mod palette;
+mod phase2;
 mod resilience;
 mod rows;
 mod saml;
@@ -39,6 +40,9 @@ pub enum Tab {
     Resilience,
     Lifecycle,
     Lab,
+    Breakpoints,
+    MockScim,
+    ReverseRp,
 }
 
 /// Full-pane in-shell workspace panels (rendered inside `.workspace-panel`, not as modals).
@@ -205,6 +209,9 @@ pub struct Workspace {
     scim_diff: Option<workbench::ScimDiffState>,
     oidc_refresh_diff: Option<rune_kit::diff::DiffState>,
     last_secret_copy: Option<rune::SecretCopy>,
+    breakpoints: phase2::BreakpointsState,
+    mock_scim: phase2::MockScimState,
+    reverse_rp: phase2::ReverseRpState,
 }
 
 fn edit(value: &str) -> TextEdit {
@@ -301,7 +308,13 @@ impl Workspace {
             scim_diff: None,
             oidc_refresh_diff: None,
             last_secret_copy: None,
+            breakpoints: phase2::BreakpointsState::default(),
+            mock_scim: phase2::MockScimState::default(),
+            reverse_rp: phase2::ReverseRpState::default(),
         };
+        view.refresh_breakpoints();
+        view.refresh_mock_scim();
+        view.refresh_reverse_rp();
         if let Some(failure) = failure {
             view.message = failure;
             view.failed = true;
@@ -430,12 +443,15 @@ impl Workspace {
         self.executor.spawn(async move {
             while identity_changes.changed().await.is_ok() {
                 lander.send(|view, _| {
+                    if view.tab == Tab::ReverseRp {
+                        view.refresh_reverse_rp();
+                    }
                     let has_idp = view.directory().is_some_and(|directory| {
                         directory.environment.settings.supports_oidc()
                             || directory.environment.settings.supports_saml()
                     });
                     if !view.tab.shows_identity() && !has_idp {
-                        return false;
+                        return view.tab == Tab::ReverseRp;
                     }
                     if view.busy {
                         view.identity_refresh_pending = true;
@@ -488,6 +504,16 @@ impl Workspace {
                     } else {
                         view.refresh_scim();
                     }
+                    true
+                });
+            }
+        });
+        let lander = self.lander.clone();
+        let mut bp_changes = self.identity.intercept().subscribe();
+        self.executor.spawn(async move {
+            while bp_changes.changed().await.is_ok() {
+                lander.send(|view, _| {
+                    view.refresh_breakpoints();
                     true
                 });
             }
@@ -586,7 +612,10 @@ impl Workspace {
                 | Tab::Traffic
                 | Tab::Resilience
                 | Tab::Lifecycle
-                | Tab::Lab => BTreeSet::new(),
+                | Tab::Lab
+                | Tab::Breakpoints
+                | Tab::MockScim
+                | Tab::ReverseRp => BTreeSet::new(),
             })
             .unwrap_or_default();
         self.selected_rows.retain(|id| valid.contains(id));
@@ -885,6 +914,7 @@ impl Workspace {
         self.scim_view = Default::default();
         self.resilience = Default::default();
         self.lifecycle = Default::default();
+        self.refresh_mock_scim();
         if matches!(self.tab, Tab::Users | Tab::Groups)
             && self
                 .directory()
@@ -938,6 +968,15 @@ impl Workspace {
         }
         if tab == Tab::Lab {
             self.refresh_lab_keys();
+        }
+        if tab == Tab::Breakpoints {
+            self.refresh_breakpoints();
+        }
+        if tab == Tab::MockScim {
+            self.refresh_mock_scim();
+        }
+        if tab == Tab::ReverseRp {
+            self.refresh_reverse_rp();
         }
     }
 
@@ -1421,5 +1460,33 @@ pub const SCENES: &[Scene] = &[
     }),
     ("command-palette", |s| {
         s.open_palette();
+    }),
+    ("breakpoints", |s| {
+        s.identity.intercept().set_enabled(true);
+        s.show_tab(Tab::Breakpoints);
+    }),
+    ("mock-scim", |s| {
+        if let Some(id) = s.selected.clone() {
+            let mut cfg = scimtest_core::scim::server::ScimServerConfig::default_for(&id);
+            cfg.enabled = true;
+            cfg.preset = scimtest_core::scim::server::ScimServerPreset::Entra;
+            cfg.bearer_token = "scim_greendale_demo_token".into();
+            cfg.require_etag = true;
+            let _ = s.store.save_scim_server_config(&cfg);
+        }
+        s.show_tab(Tab::MockScim);
+    }),
+    ("reverse-rp", |s| {
+        let mut idp = scimtest_core::rp::ExternalIdp::new_draft("Okta Greendale Staging");
+        idp.slug = "okta-greendale".into();
+        idp.protocol = "both".into();
+        idp.oidc_issuer = "https://greendale.okta.com/oauth2/default".into();
+        idp.oidc_authorization_endpoint =
+            "https://greendale.okta.com/oauth2/default/v1/authorize".into();
+        idp.oidc_token_endpoint = "https://greendale.okta.com/oauth2/default/v1/token".into();
+        idp.oidc_client_id = "0oa_greendale_rp".into();
+        idp.saml_sso_url = "https://greendale.okta.com/app/greendale/sso/saml".into();
+        let _ = s.store.save_external_idp(&idp);
+        s.show_tab(Tab::ReverseRp);
     }),
 ];

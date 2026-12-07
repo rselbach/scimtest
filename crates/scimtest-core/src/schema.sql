@@ -150,3 +150,39 @@ certificate_pem TEXT NOT NULL,
 private_key_pem TEXT NOT NULL,
 created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS scim_server_configs (
+environment_id TEXT PRIMARY KEY,
+enabled INTEGER NOT NULL DEFAULT 0,
+bearer_token TEXT NOT NULL DEFAULT '',
+tunnel_exposed INTEGER NOT NULL DEFAULT 0,
+preset TEXT NOT NULL DEFAULT 'strict',
+latency_ms INTEGER NOT NULL DEFAULT 0,
+fail_every_n INTEGER NOT NULL DEFAULT 0,
+next_error_status INTEGER NOT NULL DEFAULT 0,
+require_etag INTEGER NOT NULL DEFAULT 0,
+updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS external_idps (
+id TEXT PRIMARY KEY,
+name TEXT NOT NULL,
+slug TEXT NOT NULL UNIQUE,
+protocol TEXT NOT NULL DEFAULT 'oidc',
+tunnel_exposed INTEGER NOT NULL DEFAULT 0,
+oidc_issuer TEXT NOT NULL DEFAULT '',
+oidc_authorization_endpoint TEXT NOT NULL DEFAULT '',
+oidc_token_endpoint TEXT NOT NULL DEFAULT '',
+oidc_userinfo_endpoint TEXT NOT NULL DEFAULT '',
+oidc_jwks_uri TEXT NOT NULL DEFAULT '',
+oidc_end_session_endpoint TEXT NOT NULL DEFAULT '',
+oidc_client_id TEXT NOT NULL DEFAULT '',
+oidc_client_secret TEXT NOT NULL DEFAULT '',
+oidc_scopes TEXT NOT NULL DEFAULT 'openid profile email',
+oidc_use_pkce INTEGER NOT NULL DEFAULT 1,
+saml_idp_entity_id TEXT NOT NULL DEFAULT '',
+saml_sso_url TEXT NOT NULL DEFAULT '',
+saml_slo_url TEXT NOT NULL DEFAULT '',
+saml_idp_certificate_pem TEXT NOT NULL DEFAULT '',
+created_at TEXT NOT NULL
+);

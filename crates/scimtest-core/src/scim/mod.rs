@@ -4,6 +4,7 @@ mod jobs;
 pub use import::{PreviewChangeKind, PreviewDiff, PreviewItemDiff, PreviewView};
 mod persistence;
 pub use jobs::{Job, JobEvent, Service};
+pub mod server;
 mod sync;
 pub use sync::{Mode, Progress, ProgressCallback, SyncResult};
 mod resources;

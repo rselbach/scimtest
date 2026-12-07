@@ -19,6 +19,8 @@ pub(crate) const TABLES: &[&str] = &[
     "group_members",
     "operation_logs",
     "lab_keys",
+    "scim_server_configs",
+    "external_idps",
 ];
 
 struct Column {
@@ -167,9 +169,10 @@ pub(crate) fn finish(connection: &Connection) -> Result<(), Error> {
         CREATE UNIQUE INDEX IF NOT EXISTS apps_slug ON apps(slug);
         CREATE INDEX IF NOT EXISTS operation_logs_environment_id ON operation_logs(environment_id);
         CREATE INDEX IF NOT EXISTS lab_keys_created_at ON lab_keys(created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS external_idps_slug ON external_idps(slug);
         INSERT OR REPLACE INTO config VALUES ('app_scim_migrated', '1');
         INSERT OR REPLACE INTO config VALUES ('directory_per_environment_migrated', '1');
-        PRAGMA application_id = 0; PRAGMA user_version = 9;",
+        PRAGMA application_id = 0; PRAGMA user_version = 10;",
     )?;
     Ok(())
 }

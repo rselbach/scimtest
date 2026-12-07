@@ -978,6 +978,19 @@ impl Workspace {
                     in_tab && self.tab == Tab::Lifecycle,
                     ui,
                 ))
+                .child(
+                    self.navigation_item(
+                        Tab::MockScim,
+                        "Mock SCIM Server",
+                        &icons::SERVER,
+                        self.mock_scim
+                            .config
+                            .enabled
+                            .then(|| badge_pill("Live", p.success_soft, p.success, None, ui)),
+                        in_tab && self.tab == Tab::MockScim,
+                        ui,
+                    ),
+                )
                 .child(sidebar_action(
                     "environment-settings",
                     "Set up this environment",
@@ -1042,6 +1055,34 @@ impl Workspace {
                 &icons::FLASK,
                 None,
                 in_tab && self.tab == Tab::Lab,
+                ui,
+            ))
+            .child(self.navigation_item(
+                Tab::Breakpoints,
+                "Breakpoints",
+                &icons::PAUSE_CIRCLE,
+                if !self.breakpoints.snapshot.paused.is_empty() {
+                    Some(badge_pill(
+                        format!("{}", self.breakpoints.snapshot.paused.len()),
+                        p.warn,
+                        p.canvas,
+                        None,
+                        ui,
+                    ))
+                } else if self.breakpoints.snapshot.enabled {
+                    Some(badge_pill("Armed", p.warn_soft, p.warn, None, ui))
+                } else {
+                    None
+                },
+                in_tab && self.tab == Tab::Breakpoints,
+                ui,
+            ))
+            .child(self.navigation_item(
+                Tab::ReverseRp,
+                "Reverse RP / SP",
+                &icons::ARROWS_REVERSE,
+                None,
+                in_tab && self.tab == Tab::ReverseRp,
                 ui,
             ))
             .child(sidebar_action(
@@ -1510,6 +1551,23 @@ impl Workspace {
                 "Air-gapped JWT/SAML/X.509 decoder, semantic diff, clone-and-tamper re-signer, and local PKI."
                     .into(),
             ),
+            Tab::Breakpoints => (
+                "Live Breakpoints",
+                &icons::PAUSE_CIRCLE,
+                "Pause live OIDC, SAML, and Inbound Mock SCIM responses to inspect, mutate, or abort them in-flight."
+                    .into(),
+            ),
+            Tab::MockScim => (
+                "Mock SCIM 2.0 Server",
+                &icons::SERVER,
+                format!("Inbound SCIM 2.0 receiver backed live by {environment}'s SQLite directory, with quirk & chaos presets."),
+            ),
+            Tab::ReverseRp => (
+                "Reverse OIDC RP & SAML SP",
+                &icons::ARROWS_REVERSE,
+                "Test external IdPs (Okta, Entra, Auth0, Keycloak, or local self-loop), auto-dissect responses, and clone local twins."
+                    .into(),
+            ),
         };
         page_header(title, subtitle, glyph, self.header_actions(ui, layer), ui)
     }
@@ -1580,7 +1638,7 @@ impl Workspace {
                     status_pill("Not recording", p.muted, ui)
                 }
             }
-            Tab::Lifecycle | Tab::Lab => el(),
+            Tab::Lifecycle | Tab::Lab | Tab::Breakpoints | Tab::MockScim | Tab::ReverseRp => el(),
         }
     }
 
@@ -1592,6 +1650,9 @@ impl Workspace {
             Tab::Oidc => self.oidc_inspector(ui, layer),
             Tab::Saml => self.saml_inspector(ui, layer),
             Tab::Lab => self.lab_inspector(ui, layer),
+            Tab::Breakpoints => self.breakpoints_page(ui),
+            Tab::MockScim => self.mock_scim_page(ui, layer),
+            Tab::ReverseRp => self.reverse_rp_page(ui, layer),
             Tab::Users | Tab::Groups | Tab::Environments => self.table(ui, layer),
         }
     }
@@ -2321,6 +2382,9 @@ pub fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .px(32.0)
             .pt(26.0)
             .pb(28.0);
+        if let Some(banner) = s.breakpoint_banner(&ui) {
+            page = page.child(banner);
+        }
         if let Some(banner) = s.fault_banner(&ui) {
             page = page.child(banner);
         }

@@ -82,6 +82,24 @@ impl Workspace {
                 true,
             ),
             (
+                "Breakpoints",
+                "Pause, inspect, and edit live OIDC, SAML, and SCIM flows in-flight",
+                Tab::Breakpoints,
+                true,
+            ),
+            (
+                "Mock SCIM Server",
+                "Configure inbound Mock SCIM 2.0 receiver, quirk presets & chaos",
+                Tab::MockScim,
+                active_env.is_some(),
+            ),
+            (
+                "Reverse RP / SP",
+                "Test external Okta/Entra/SAML IdPs and clone local twin environments",
+                Tab::ReverseRp,
+                true,
+            ),
+            (
                 "Traffic",
                 "Live OIDC, SAML, and SCIM transcripts",
                 Tab::Traffic,
@@ -284,6 +302,41 @@ impl Workspace {
             });
         }
 
+        let bp_armed = self.breakpoints.snapshot.enabled;
+        entries.push(PaletteEntry {
+            id: "action-toggle-breakpoints".into(),
+            category: "Breakpoints",
+            title: if bp_armed {
+                "Disarm live breakpoints".into()
+            } else {
+                "Arm live breakpoints".into()
+            },
+            subtitle: "Toggle lock-free async interception for OIDC, SAML, and Mock SCIM".into(),
+            shortcut: "",
+            run: Box::new(move |s, _| {
+                s.close_palette();
+                s.identity.intercept().set_enabled(!bp_armed);
+                s.refresh_breakpoints();
+                s.show_tab(Tab::Breakpoints);
+            }),
+        });
+        if !self.breakpoints.snapshot.paused.is_empty() {
+            entries.push(PaletteEntry {
+                id: "action-resume-all-breakpoints".into(),
+                category: "Breakpoints",
+                title: format!(
+                    "Resume all paused flows ({})",
+                    self.breakpoints.snapshot.paused.len()
+                ),
+                subtitle: "Release every flow paused at a breakpoint".into(),
+                shortcut: "",
+                run: Box::new(|s, _| {
+                    s.close_palette();
+                    s.identity.intercept().resume_all();
+                    s.refresh_breakpoints();
+                }),
+            });
+        }
         let base_url = self.effective_base_url();
         entries.push(PaletteEntry {
             id: "action-copy-base".into(),

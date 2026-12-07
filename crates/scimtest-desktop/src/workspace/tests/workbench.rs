@@ -190,3 +190,96 @@ fn scim_import_preview_opens_structured_diff_view() {
         s.scim_diff.is_none() && s.scim_view.preview.is_none() && s.active_panel().is_none()
     });
 }
+
+#[test]
+fn breakpoints_ui_arms_pauses_edits_and_resumes_live_exchange() {
+    let mut fixture = Fixture::new();
+    fixture.click("nav-Breakpoints");
+    fixture.settle();
+    assert_eq!(fixture.state().tab, Tab::Breakpoints);
+    assert!(!fixture.state().breakpoints.snapshot.enabled);
+
+    fixture.click("bp-master-switch");
+    fixture.settle();
+    assert!(fixture.state().breakpoints.snapshot.enabled);
+
+    // Pause a real async OIDC /token exchange in the background
+    let gate = fixture.state().identity.intercept();
+    let handle = fixture.state().executor.spawn(async move {
+        gate.maybe_pause(
+            scimtest_core::intercept::BreakpointStage::OidcToken,
+            "greendale",
+            "POST",
+            "/oidc/greendale/token",
+            200,
+            "application/json",
+            r#"{"access_token":"orig_troy"}"#.into(),
+            false,
+        )
+        .await
+    });
+
+    fixture.wait("paused exchange to surface in UI", |s| {
+        !s.breakpoints.snapshot.paused.is_empty()
+    });
+    assert!(fixture.has("breakpoint-banner"));
+    assert!(fixture.has("bp-editor-card"));
+    assert!(fixture.has("bp-resume-edited"));
+
+    // Mutate payload in the live editor and click Resume Edited
+    fixture.rt.state.breakpoints.edit_body =
+        rune::TextEdit::new(r#"{"access_token":"edited_abed"}"#);
+    fixture.frame();
+    fixture.click("bp-resume-edited");
+    fixture.wait("paused exchange resolved", |s| {
+        s.breakpoints.snapshot.paused.is_empty()
+    });
+
+    let result = fixture._executor.block_on(handle).unwrap();
+    assert_eq!(
+        result,
+        scimtest_core::intercept::InterceptAction::ResumeEdited {
+            status: Some(200),
+            body: r#"{"access_token":"edited_abed"}"#.into(),
+        }
+    );
+}
+
+#[test]
+fn mock_scim_and_reverse_rp_ui_save_and_clone_local_twin() {
+    let mut fixture = super::oidc::identity_fixture();
+    let initial_envs = fixture.state().directories.len();
+
+    // Configure Inbound Mock SCIM 2.0 Server
+    fixture.click("nav-Mock SCIM Server");
+    fixture.settle();
+    assert_eq!(fixture.state().tab, Tab::MockScim);
+    fixture.click("mock-scim-enable-switch");
+    fixture.wait("mock SCIM enabled persisted", |s| {
+        s.mock_scim.config.enabled
+    });
+    fixture.click("mock-scim-gen-token");
+    fixture.wait("mock SCIM bearer token generated", |s| {
+        !s.mock_scim.config.bearer_token.is_empty()
+    });
+    let env_id = fixture.state().selected.clone().unwrap();
+    let persisted = fixture.store.scim_server_config(&env_id).unwrap();
+    assert!(persisted.enabled);
+    assert!(persisted.bearer_token.starts_with("scim_"));
+
+    // Configure Reverse RP/SP by pointing at active local environment -> Save -> 1-click Clone Twin
+    fixture.click("nav-Reverse RP / SP");
+    fixture.settle();
+    assert_eq!(fixture.state().tab, Tab::ReverseRp);
+    fixture.click("rp-point-local");
+    fixture.settle();
+    fixture.click("rp-save-profile");
+    fixture.wait("external IdP saved", |s| !s.reverse_rp.idps.is_empty());
+    assert_eq!(fixture.store.external_idps().unwrap().len(), 1);
+
+    fixture.click("rp-clone-twin");
+    fixture.wait("local twin environment cloned", |s| {
+        s.directories.len() == initial_envs + 1
+    });
+    assert_eq!(fixture.state().directories.len(), initial_envs + 1);
+}

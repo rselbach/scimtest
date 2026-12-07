@@ -112,6 +112,21 @@ pub static FLASK: Icon = Icon {
     view: 16.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M6 2h4M6.5 2v4.2L3.2 12a1.4 1.4 0 0 0 1.2 2h7.2a1.4 1.4 0 0 0 1.2-2L9.5 6.2V2M5 10h6"/>"#,
 };
+pub static PAUSE_CIRCLE: Icon = Icon {
+    name: "scimtest-pause-circle",
+    view: 16.0,
+    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" cx="8" cy="8" r="6"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M6.4 5.5v5M9.6 5.5v5"/>"#,
+};
+pub static SERVER: Icon = Icon {
+    name: "scimtest-server",
+    view: 16.0,
+    body: r#"<rect fill="none" stroke="currentColor" stroke-width="1.5" x="2.2" y="2.5" width="11.6" height="4.5" rx="1.2"/><rect fill="none" stroke="currentColor" stroke-width="1.5" x="2.2" y="9" width="11.6" height="4.5" rx="1.2"/><circle fill="currentColor" cx="4.8" cy="4.75" r="0.8"/><circle fill="currentColor" cx="4.8" cy="11.25" r="0.8"/>"#,
+};
+pub static ARROWS_REVERSE: Icon = Icon {
+    name: "scimtest-arrows-reverse",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M3 5.5h10M10.5 3 13 5.5 10.5 8M13 10.5H3M5.5 8 3 10.5 5.5 13"/>"#,
+};
 pub static GITHUB: Icon = Icon {
     name: "scimtest-github",
     view: 24.0,

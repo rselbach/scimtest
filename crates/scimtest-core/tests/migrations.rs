@@ -106,20 +106,22 @@ fn schema_v8_database_migrates_automatically_to_v9_with_safety_copy_and_zero_dat
     );
     drop(store);
 
-    // Verify schema upgraded to v9 and lab_keys exists, while pre-migrate backup preserved v8.
+    // Verify schema upgraded to v10 and new tables exist, while pre-migrate backup preserved v8.
     let upgraded = rusqlite::Connection::open(&path).unwrap();
     let version: i64 = upgraded
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9);
-    let lab_keys_exists: bool = upgraded
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lab_keys')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(lab_keys_exists);
+    assert_eq!(version, 10);
+    for table in ["lab_keys", "scim_server_configs", "external_idps"] {
+        let exists: bool = upgraded
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(exists, "expected table {table} after migration");
+    }
 
     let backups: Vec<_> = std::fs::read_dir(temporary.path().join("backups"))
         .unwrap()
@@ -133,4 +135,52 @@ fn schema_v8_database_migrates_automatically_to_v9_with_safety_copy_and_zero_dat
             .unwrap(),
         8
     );
+}
+
+#[test]
+fn schema_v9_database_migrates_automatically_to_v10_preserving_lab_keys() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("state.db");
+    let database = rusqlite::Connection::open(&path).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE environments (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE);
+             CREATE TABLE environment_config (environment_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (environment_id, key));
+             CREATE TABLE config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE users (id TEXT NOT NULL, environment_id TEXT NOT NULL DEFAULT 'env_default', given_name TEXT NOT NULL, family_name TEXT NOT NULL, email TEXT NOT NULL, username TEXT NOT NULL, active INTEGER NOT NULL, remote_id TEXT NOT NULL DEFAULT '', dirty INTEGER NOT NULL, deleted INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT '', employee_number TEXT NOT NULL DEFAULT '', cost_center TEXT NOT NULL DEFAULT '', organization TEXT NOT NULL DEFAULT '', division TEXT NOT NULL DEFAULT '', department TEXT NOT NULL DEFAULT '', manager_id TEXT NOT NULL DEFAULT '', attributes TEXT NOT NULL DEFAULT '', PRIMARY KEY (environment_id, id));
+             CREATE TABLE groups (id TEXT NOT NULL, environment_id TEXT NOT NULL DEFAULT 'env_default', display_name TEXT NOT NULL, remote_id TEXT NOT NULL DEFAULT '', dirty INTEGER NOT NULL, deleted INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT '', PRIMARY KEY (environment_id, id));
+             CREATE TABLE apps (id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'env_default', name TEXT NOT NULL, slug TEXT NOT NULL, protocol TEXT NOT NULL, oidc_client_id TEXT NOT NULL DEFAULT '', oidc_client_secret TEXT NOT NULL DEFAULT '', oidc_public_client INTEGER NOT NULL DEFAULT 0, oidc_redirect_uris TEXT NOT NULL DEFAULT '', saml_entity_id TEXT NOT NULL DEFAULT '', saml_acs_url TEXT NOT NULL DEFAULT '', saml_audience TEXT NOT NULL DEFAULT '', saml_name_id_field TEXT NOT NULL DEFAULT 'email', saml_name_id_format TEXT NOT NULL DEFAULT '', saml_email_attribute_name TEXT NOT NULL DEFAULT '', saml_verify_requests INTEGER NOT NULL DEFAULT 0, saml_request_certificate_pem TEXT NOT NULL DEFAULT '', saml_encryption_certificate_pem TEXT NOT NULL DEFAULT '', saml_encryption_algorithm TEXT NOT NULL DEFAULT 'aes256-gcm', saml_signing_mode TEXT NOT NULL DEFAULT 'assertion', include_groups_claim INTEGER NOT NULL DEFAULT 0, allow_any_oidc_redirect INTEGER NOT NULL DEFAULT 1, scim_enabled INTEGER NOT NULL DEFAULT 0, scim_base_url TEXT NOT NULL DEFAULT '', scim_bearer_token TEXT NOT NULL DEFAULT '', scim_auto_open_trace INTEGER NOT NULL DEFAULT 0, scim_capabilities_known INTEGER NOT NULL DEFAULT 0, scim_patch_supported INTEGER NOT NULL DEFAULT 0, scim_filter_supported INTEGER NOT NULL DEFAULT 0, oidc_claim_mappings TEXT NOT NULL DEFAULT '', saml_attribute_mappings TEXT NOT NULL DEFAULT '', chooser_mode TEXT NOT NULL DEFAULT 'list', oidc_jwt_access_tokens INTEGER NOT NULL DEFAULT 0, oidc_access_token_audience TEXT NOT NULL DEFAULT '', oidc_backchannel_logout_uri TEXT NOT NULL DEFAULT '', oidc_backchannel_logout_session_required INTEGER NOT NULL DEFAULT 0, persona TEXT NOT NULL DEFAULT 'generic', groups_overage_threshold INTEGER NOT NULL DEFAULT 0, saml_slo_url TEXT NOT NULL DEFAULT '');
+             CREATE TABLE app_user_sync (app_id TEXT NOT NULL, user_id TEXT NOT NULL, remote_id TEXT NOT NULL DEFAULT '', dirty INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', PRIMARY KEY (app_id, user_id));
+             CREATE TABLE app_group_sync (app_id TEXT NOT NULL, group_id TEXT NOT NULL, remote_id TEXT NOT NULL DEFAULT '', dirty INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', PRIMARY KEY (app_id, group_id));
+             CREATE TABLE group_members (group_id TEXT NOT NULL, environment_id TEXT NOT NULL DEFAULT 'env_default', user_id TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (environment_id, group_id, user_id));
+             CREATE TABLE operation_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, environment_id TEXT NOT NULL DEFAULT 'env_default', app_id TEXT NOT NULL DEFAULT '', resource_type TEXT NOT NULL, resource_id TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'sync', summary TEXT NOT NULL DEFAULT '', operation TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, request_body TEXT NOT NULL, status TEXT NOT NULL, response_retry_after TEXT NOT NULL DEFAULT '', response_body TEXT NOT NULL, error_text TEXT NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE lab_keys (id TEXT PRIMARY KEY, label TEXT NOT NULL, kind TEXT NOT NULL, algorithm TEXT NOT NULL, preset TEXT NOT NULL DEFAULT 'standard', ca_parent_id TEXT NOT NULL DEFAULT '', certificate_pem TEXT NOT NULL, private_key_pem TEXT NOT NULL, created_at TEXT NOT NULL);
+             INSERT INTO config VALUES ('app_scim_migrated', '1'), ('directory_per_environment_migrated', '1');
+             INSERT INTO environments VALUES ('app_greendale', 'Greendale', 'greendale');
+             INSERT INTO apps (id, environment_id, name, slug, protocol) VALUES ('app_greendale', 'app_greendale', 'Greendale', 'greendale', 'oidc');
+             INSERT INTO lab_keys VALUES ('lk_1', 'Greendale Root CA', 'ca', 'rsa2048', 'standard', '', '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----', '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----', '2026-01-01T00:00:00Z');
+             PRAGMA application_id = 0;
+             PRAGMA user_version = 9;",
+        )
+        .unwrap();
+    drop(database);
+
+    let store = Store::open(&path).unwrap();
+    let keys = store.lab_keys().unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].label, "Greendale Root CA");
+    drop(store);
+
+    let upgraded = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        upgraded
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        10
+    );
+    let backups: Vec<_> = std::fs::read_dir(temporary.path().join("backups"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(backups.len(), 1);
 }
