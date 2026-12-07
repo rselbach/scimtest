@@ -10,6 +10,7 @@ use super::{
             payload_section, table_cell, table_header, text,
         },
         view::{Choice, copy_button, dropdown, empty_card, font_text, rule},
+        workbench::{ProtocolDocKind, flow_sequence_card},
     },
     fault,
 };
@@ -56,6 +57,18 @@ impl Workspace {
         }
 
         body = body.child(self.signing_keys_card(ui, layer));
+
+        if let Some(dir) = self.directory()
+            && let Some(seq) = flow_sequence_card(
+                "saml-sequence",
+                "SAML",
+                &dir.environment.name,
+                &self.oidc.flows,
+                ui,
+            )
+        {
+            body = body.child(seq);
+        }
 
         if let Some(activity) = self.recent_activity_card(ui) {
             body = body.child(activity);
@@ -172,11 +185,9 @@ impl Workspace {
             );
 
         if let Some(directory) = self.directory() {
-            let metadata = format!(
-                "{}/saml/{}/metadata",
-                self.api_url, directory.environment.slug
-            );
-            let sign_in = format!("{}/saml/{}/sso", self.api_url, directory.environment.slug);
+            let base = self.effective_base_url();
+            let metadata = format!("{base}/saml/{}/metadata", directory.environment.slug);
+            let sign_in = format!("{base}/saml/{}/sso", directory.environment.slug);
             controls = controls
                 .child(copy_button(
                     "copy-saml-metadata",
@@ -187,7 +198,9 @@ impl Workspace {
                 .child(
                     Button::new("Metadata XML")
                         .variant(ButtonVariant::Ghost)
-                        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| open(s, tx, &metadata))
+                        .on_press(|s: &mut Workspace| {
+                            s.open_protocol_doc(ProtocolDocKind::SamlMetadata)
+                        })
                         .build(k)
                         .key("saml-metadata-link"),
                 )
@@ -210,11 +223,8 @@ impl Workspace {
         let k = &ui.k;
         let mut actions = row().gap(8.0).center_y();
         if let Some(directory) = self.directory() {
-            let sign_in = format!("{}/saml/{}/sso", self.api_url, directory.environment.slug);
-            let metadata = format!(
-                "{}/saml/{}/metadata",
-                self.api_url, directory.environment.slug
-            );
+            let base = self.effective_base_url();
+            let sign_in = format!("{base}/saml/{}/sso", directory.environment.slug);
             actions = actions
                 .child(
                     Button::new("Test sign-in")
@@ -228,7 +238,9 @@ impl Workspace {
                     Button::new("Metadata XML")
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
-                        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| open(s, tx, &metadata))
+                        .on_press(|s: &mut Workspace| {
+                            s.open_protocol_doc(ProtocolDocKind::SamlMetadata)
+                        })
                         .build(k)
                         .key("saml-download-metadata"),
                 );
@@ -298,7 +310,35 @@ impl Workspace {
             );
         }
 
-        let xml = format_xml(&text(entry, "ResponseXML"));
+        let raw_xml = text(entry, "ResponseXML");
+        let xml = format_xml(&raw_xml);
+        if !raw_xml.is_empty() {
+            let xml_for_lab = raw_xml.clone();
+            let xml_for_diff = raw_xml.clone();
+            card = card.child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        Button::new("Open in Lab")
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut Workspace| s.open_in_lab(xml_for_lab.clone()))
+                            .build(&ui.k)
+                            .key("saml-open-in-lab"),
+                    )
+                    .child(
+                        Button::new("Pin to Diff")
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut Workspace| {
+                                s.pin_to_lab_diff(xml_for_diff.clone(), true)
+                            })
+                            .build(&ui.k)
+                            .key("saml-pin-diff"),
+                    ),
+            );
+        }
         card = card.child(payload_section(
             "copy-saml-xml-0",
             "saml-xml-0",

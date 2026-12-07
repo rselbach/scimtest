@@ -5,6 +5,7 @@ use serde_json::Value;
 use super::super::{
     Tab, Workspace, WorkspacePanel,
     view::{Choice, dropdown, empty, empty_card, font_text, rule, workspace_panel},
+    workbench::{ProtocolDocKind, flow_sequence_card},
 };
 use crate::{
     icons,
@@ -56,6 +57,18 @@ impl Workspace {
 
         body = body.child(self.signing_keys_card(ui, layer));
 
+        if let Some(dir) = self.directory()
+            && let Some(seq) = flow_sequence_card(
+                "oidc-sequence",
+                "OIDC",
+                &dir.environment.name,
+                &self.oidc.flows,
+                ui,
+            )
+        {
+            body = body.child(seq);
+        }
+
         if let Some(activity) = self.recent_activity_card(ui) {
             body = body.child(activity);
         }
@@ -82,19 +95,28 @@ impl Workspace {
                 .build(k)
                 .key("empty-run-oidc"),
         );
-        if let Some(directory) = self.directory() {
-            let discovery = format!(
-                "{}/oidc/{}/.well-known/openid-configuration",
-                self.api_url, directory.environment.slug
-            );
-            actions = actions.child(
-                Button::new("Discovery JSON")
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Regular)
-                    .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| open(s, tx, &discovery))
-                    .build(k)
-                    .key("oidc-discovery-json"),
-            );
+        if self.directory().is_some() {
+            actions = actions
+                .child(
+                    Button::new("Discovery JSON")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut Workspace| {
+                            s.open_protocol_doc(ProtocolDocKind::OidcDiscovery)
+                        })
+                        .build(k)
+                        .key("oidc-discovery-json"),
+                )
+                .child(
+                    Button::new("JWKS")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut Workspace| {
+                            s.open_protocol_doc(ProtocolDocKind::OidcJwks)
+                        })
+                        .build(k)
+                        .key("oidc-jwks-json"),
+                );
         }
         empty_card(
             "oidc-empty",
@@ -174,14 +196,42 @@ impl Workspace {
 
         let raw = text(entry, "IDToken");
         if !raw.is_empty() {
-            card = card.child(payload_section(
-                "copy-latest-raw-id-token",
-                "latest-raw-id-token",
-                "Raw ID token",
-                "Raw ID token copied",
-                raw,
-                ui,
-            ));
+            let raw_for_lab = raw.clone();
+            let raw_for_diff = raw.clone();
+            card = card
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            Button::new("Open in Lab")
+                                .variant(ButtonVariant::Outline)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |s: &mut Workspace| {
+                                    s.open_in_lab(raw_for_lab.clone())
+                                })
+                                .build(&ui.k)
+                                .key("oidc-open-in-lab"),
+                        )
+                        .child(
+                            Button::new("Pin to Diff")
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |s: &mut Workspace| {
+                                    s.pin_to_lab_diff(raw_for_diff.clone(), true)
+                                })
+                                .build(&ui.k)
+                                .key("oidc-pin-diff"),
+                        ),
+                )
+                .child(payload_section(
+                    "copy-latest-raw-id-token",
+                    "latest-raw-id-token",
+                    "Raw ID token",
+                    "Raw ID token copied",
+                    raw,
+                    ui,
+                ));
         }
 
         card
@@ -1143,6 +1193,33 @@ impl Workspace {
             };
             let mut id_card = inspector_section("playground-id-token", "Decoded ID token", ui)
                 .child(font_text("Decoded ID token", 16.0, BOLD, p.strong, ui));
+            if self.oidc_refresh_diff.is_some() {
+                id_card = id_card.child(
+                    col()
+                        .key("playground-refresh-diff")
+                        .w_full()
+                        .h(260.0)
+                        .radius(8.0)
+                        .border(1.0, p.line)
+                        .fill(p.card)
+                        .child(
+                            rune_kit::diff::DiffView::new(
+                                |s: &Workspace| {
+                                    s.oidc_refresh_diff
+                                        .as_ref()
+                                        .expect("oidc_refresh_diff present")
+                                },
+                                |s: &mut Workspace| {
+                                    s.oidc_refresh_diff
+                                        .as_mut()
+                                        .expect("oidc_refresh_diff present")
+                                },
+                            )
+                            .key("playground-refresh-diff-view")
+                            .build(self, &ui.k),
+                        ),
+                );
+            }
             if !result["id_token_header"].is_null() {
                 id_card = id_card.child(payload_section(
                     "copy-playground-id-header",

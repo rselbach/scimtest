@@ -238,6 +238,7 @@ fn main() -> Result<()> {
     for item in menus::items(update_label) {
         app = app.menu_item(item);
     }
+    let _tray = start_tray(shell.clone());
     let termination = shell.clone();
     executor.spawn(async move {
         match scimtest_core::runtime::wait_for_termination().await {
@@ -266,11 +267,67 @@ fn main() -> Result<()> {
             });
         });
     }
-    app.try_run()
+    let run = app
+        .try_run()
         .map_err(anyhow::Error::msg)
-        .context("Run scimtest")?;
+        .context("Run scimtest");
+    drop(_tray);
     finish();
-    Ok(())
+    run
+}
+
+fn start_tray(shell: AppHandle<Workspace>) -> Option<rune::Tray> {
+    let mut pixels = vec![0u8; 16 * 16 * 4];
+    for y in 3..13 {
+        for x in 3..13 {
+            let border = x == 3 || x == 12 || y == 3 || y == 12;
+            let inner = (x == 6 || x == 9) && (6..10).contains(&y);
+            if border || inner {
+                let idx = (y * 16 + x) * 4;
+                pixels[idx] = 0;
+                pixels[idx + 1] = 0;
+                pixels[idx + 2] = 0;
+                pixels[idx + 3] = 255;
+            }
+        }
+    }
+    let icon = rune::TrayIcon::rgba(16, 16, pixels).template(true);
+    let spec = rune::TraySpec::new("scimtest-desktop", "scimtest", icon)
+        .tooltip("scimtest — Local Identity Workbench")
+        .menu(vec![
+            rune::TrayItem::action("open", "Open scimtest"),
+            rune::TrayItem::action("palette", "Command Palette (⌘K)"),
+            rune::TrayItem::action("lab", "Inspector & Lab"),
+            rune::TrayItem::Separator,
+            rune::TrayItem::action("disarm", "Disarm All Faults"),
+            rune::TrayItem::Separator,
+            rune::TrayItem::action("quit", "Quit scimtest"),
+        ]);
+    match rune::Tray::new(spec, move |event| match event {
+        rune::TrayEvent::Activate { .. } => shell.open(),
+        rune::TrayEvent::Menu(id) => match id.as_str() {
+            "open" => shell.open(),
+            "palette" => {
+                shell.open();
+                shell.update(|s, _| s.open_palette());
+            }
+            "lab" => {
+                shell.open();
+                shell.update(|s, _| s.open_lab_tab());
+            }
+            "disarm" => shell.update(|s, _| s.disarm_all_faults()),
+            "quit" => shell.quit(),
+            _ => {}
+        },
+        _ => {}
+    }) {
+        Ok(tray) => Some(tray),
+        Err(rune::TrayError::Unsupported) => None,
+        Err(error) => {
+            eprintln!("Tray unavailable: {error}");
+            None
+        }
+    }
 }
 
 /// Runs the workspace on the state file at `state`, without the server, so Rune's headless

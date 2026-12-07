@@ -22,7 +22,7 @@ pub(crate) fn initialize(connection: &mut Connection, path: &Path) -> Result<(),
     )?;
     match (application, version, populated) {
         (PREVIEW_APPLICATION_ID, 1, true) => migrate_preview(connection, path),
-        (0, 8, true) => crate::migrations::validate(connection),
+        (0, 9, true) => crate::migrations::validate(connection),
         (0, 0, false) => {
             let transaction = connection.transaction()?;
             transaction.execute_batch(SCHEMA)?;
@@ -30,8 +30,8 @@ pub(crate) fn initialize(connection: &mut Connection, path: &Path) -> Result<(),
             transaction.commit()?;
             Ok(())
         }
-        (0, 0..=7, true) => crate::migrations::migrate(connection, path),
-        (0, version, true) if version > 8 => Err(Error::Validation(format!(
+        (0, 0..=8, true) => crate::migrations::migrate(connection, path),
+        (0, version, true) if version > 9 => Err(Error::Validation(format!(
             "State schema {version} is newer than this build understands"
         ))),
         _ => Err(Error::Validation(

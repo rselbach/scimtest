@@ -107,6 +107,11 @@ pub static SETTINGS: Icon = Icon {
     view: 16.0,
     body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" cx="8" cy="8" r="2.2"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/>"#,
 };
+pub static FLASK: Icon = Icon {
+    name: "scimtest-flask",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M6 2h4M6.5 2v4.2L3.2 12a1.4 1.4 0 0 0 1.2 2h7.2a1.4 1.4 0 0 0 1.2-2L9.5 6.2V2M5 10h6"/>"#,
+};
 pub static GITHUB: Icon = Icon {
     name: "scimtest-github",
     view: 24.0,

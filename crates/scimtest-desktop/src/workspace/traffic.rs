@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use rune::{Cursor, El, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, ScrollBar, TextInput};
 use scimtest_core::{
     Error,
     diagnostics::{Snapshot, TrafficEntry},
@@ -313,7 +313,7 @@ impl Workspace {
             .child(option_row(
                 "record",
                 "Record traffic",
-                "Capture OIDC and SAML exchanges as they happen.",
+                "Capture OIDC, SAML, and SCIM exchanges as they happen.",
                 record_on,
                 false,
             ))
@@ -371,7 +371,7 @@ impl Workspace {
             if paused {
                 "Newest first · paused"
             } else {
-                "Newest first · refreshes every 5 seconds"
+                "Newest first · live"
             }
         } else {
             "Newest first"
@@ -533,6 +533,7 @@ impl Workspace {
 
                 if is_open {
                     let raw = entry.raw.clone();
+                    let raw_for_lab = entry.raw.clone();
                     card = card.child(rule(p)).child(
                         col()
                             .w_full()
@@ -543,10 +544,21 @@ impl Workspace {
                             .child(
                                 row()
                                     .w_full()
+                                    .gap(8.0)
                                     .center_y()
                                     .child(
                                         font_text("Raw exchange", 11.5, 400.0, p.muted, ui)
                                             .grow(1.0),
+                                    )
+                                    .child(
+                                        Button::new("Open in Lab")
+                                            .variant(ButtonVariant::Ghost)
+                                            .control_size(ControlSize::Small)
+                                            .on_press(move |s: &mut Workspace| {
+                                                s.open_in_lab(raw_for_lab.clone())
+                                            })
+                                            .build(k)
+                                            .key("traffic-open-lab"),
                                     )
                                     .child(
                                         Button::new("Copy")
@@ -581,7 +593,8 @@ impl Workspace {
                                             .w_full()
                                             .wrap_anywhere()
                                             .selectable(true),
-                                    ),
+                                    )
+                                    .scroll_bar(k),
                             ),
                     );
                 }
@@ -606,5 +619,6 @@ impl Workspace {
                 stick_bottom: false,
             })
             .child(body)
+            .scroll_bar(k)
     }
 }

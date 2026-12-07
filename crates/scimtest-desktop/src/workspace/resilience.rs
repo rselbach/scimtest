@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use rune::{Color, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize};
+use rune_kit::{Button, ButtonVariant, ControlSize, ScrollBar};
 use scimtest_core::oidc::{Faults, ResiliencePreset, ResilienceRun};
 
 use super::{
@@ -182,6 +182,7 @@ impl Workspace {
                 stick_bottom: false,
             })
             .child(body)
+            .scroll_bar(&ui.k)
     }
 
     fn resilience_run_card(

@@ -1,7 +1,7 @@
 mod entra;
 mod import;
 mod jobs;
-pub use import::PreviewView;
+pub use import::{PreviewChangeKind, PreviewDiff, PreviewItemDiff, PreviewView};
 mod persistence;
 pub use jobs::{Job, JobEvent, Service};
 mod sync;
@@ -121,11 +121,20 @@ pub struct Client {
     pub traces: Vec<Trace>,
     trace_bytes: usize,
     pub on_rate_limit: Option<RateLimitCallback>,
+    diagnostics: Option<crate::diagnostics::Diagnostics>,
 }
 impl Client {
     pub fn new(
         settings: EnvironmentSettings,
         cancellation: Cancellation,
+    ) -> std::result::Result<Self, Error> {
+        Self::with_diagnostics(settings, cancellation, None)
+    }
+
+    pub fn with_diagnostics(
+        settings: EnvironmentSettings,
+        cancellation: Cancellation,
+        diagnostics: Option<crate::diagnostics::Diagnostics>,
     ) -> std::result::Result<Self, Error> {
         if !settings.scim_enabled {
             return Err(Error::Validation("SCIM is disabled".into()));
@@ -149,6 +158,7 @@ impl Client {
             traces: Vec::new(),
             trace_bytes: 0,
             on_rate_limit: None,
+            diagnostics,
         })
     }
 

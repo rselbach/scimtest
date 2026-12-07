@@ -138,3 +138,15 @@ response_body TEXT NOT NULL,
 error_text TEXT NOT NULL,
 created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS lab_keys (
+id TEXT PRIMARY KEY,
+label TEXT NOT NULL,
+kind TEXT NOT NULL,
+algorithm TEXT NOT NULL,
+preset TEXT NOT NULL DEFAULT 'standard',
+ca_parent_id TEXT NOT NULL DEFAULT '',
+certificate_pem TEXT NOT NULL,
+private_key_pem TEXT NOT NULL,
+created_at TEXT NOT NULL
+);

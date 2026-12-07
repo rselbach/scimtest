@@ -6,6 +6,7 @@ mod connection;
 pub mod diagnostics;
 mod directory;
 mod duration;
+pub mod lab;
 mod legacy;
 mod migrations;
 pub mod model;

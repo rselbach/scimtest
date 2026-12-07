@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rune::{Color, Cursor, El, ScrollSpec, TextEdit, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, ScrollBar, TextInput};
 use scimtest_core::{
     model::{Group, User},
     oidc::{JoinerInput, LifecycleRun, MoverInput},
@@ -321,6 +321,7 @@ impl Workspace {
                 stick_bottom: false,
             })
             .child(body)
+            .scroll_bar(&ui.k)
     }
 
     fn joiner_card(&self, groups: &[Group], ui: &Ui) -> El {

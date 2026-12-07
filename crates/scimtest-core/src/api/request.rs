@@ -225,10 +225,14 @@ pub(super) async fn authenticate(
         .map(str::to_owned);
     let mutation = if valid_token && mutates_state(request.method(), &path) {
         let store = state.store.clone();
-        tokio::task::spawn_blocking(move || store.mutation().map(drop))
-            .await
-            .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
-            .and_then(|result| result.map_err(ApiError::from))
+        let target_env = environment.clone();
+        tokio::task::spawn_blocking(move || match target_env.as_deref() {
+            Some(env_id) => store.mutation_for(env_id).map(drop),
+            None => store.mutation().map(drop),
+        })
+        .await
+        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+        .and_then(|result| result.map_err(ApiError::from))
     } else {
         Ok(())
     };

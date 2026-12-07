@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 pub struct PlaygroundInput {
     pub user_id: String,
     pub login_identifier: String,
+    pub authn_strength: String,
     pub faults: Option<Faults>,
     pub refresh: bool,
     pub refresh_scope: String,
@@ -16,6 +17,7 @@ impl PlaygroundInput {
     pub const FIELDS: &[&str] = &[
         "user_id",
         "login_identifier",
+        "authn_strength",
         "faults",
         "refresh",
         "refresh_scope",
@@ -96,6 +98,9 @@ pub async fn playground(
         ("user_id".into(), input.user_id),
         ("login_identifier".into(), input.login_identifier),
     ]);
+    if !input.authn_strength.trim().is_empty() {
+        values.insert("authn_strength".into(), input.authn_strength.trim().into());
+    }
     if settings.oidc_public_client {
         values.insert(
             "code_challenge".into(),

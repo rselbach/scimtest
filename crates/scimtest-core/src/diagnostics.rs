@@ -128,6 +128,55 @@ impl Diagnostics {
             settings,
         )
     }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scim(
+        &self,
+        method: &str,
+        uri: &str,
+        bearer_token: &str,
+        request_body: &[u8],
+        status: Option<StatusCode>,
+        response_headers: &HeaderMap,
+        response_body: &[u8],
+    ) -> Result<(), Error> {
+        let settings = self.settings()?;
+        if !settings.debug && !settings.record {
+            return Ok(());
+        }
+        let mut request_headers = HeaderMap::new();
+        request_headers.insert(
+            "accept",
+            axum::http::HeaderValue::from_static("application/scim+json"),
+        );
+        if !request_body.is_empty() {
+            request_headers.insert(
+                "content-type",
+                axum::http::HeaderValue::from_static("application/scim+json"),
+            );
+        }
+        if !bearer_token.is_empty()
+            && let Ok(value) = axum::http::HeaderValue::from_str(&format!("Bearer {bearer_token}"))
+        {
+            request_headers.insert("authorization", value);
+        }
+        self.record(
+            transcript(
+                Exchange {
+                    title: "SCIM",
+                    method,
+                    uri,
+                    version: Version::HTTP_11,
+                    request_headers: &request_headers,
+                    request_body,
+                    status,
+                    response_headers,
+                    response_body,
+                },
+                settings,
+            ),
+            settings,
+        )
+    }
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.0.revision.subscribe()
     }
@@ -631,9 +680,12 @@ pub fn parse_traffic_entry(raw: &str, index: usize) -> TrafficEntry {
         || lower_raw.contains("back-channel logout")
     {
         entry.protocol = "OIDC".into();
-    } else if lower_path.contains("/saml/") || lower_raw.contains("saml logout") {
+    } else if lower_path.contains("/saml/")
+        || lower_raw.contains("saml single logout")
+        || lower_raw.contains("saml logout")
+    {
         entry.protocol = "SAML".into();
-    } else if lower_path.contains("/scim/") {
+    } else if lower_path.contains("/scim/") || lower_raw.starts_with("===== scim ") {
         entry.protocol = "SCIM".into();
     }
     if entry.method.is_empty() {

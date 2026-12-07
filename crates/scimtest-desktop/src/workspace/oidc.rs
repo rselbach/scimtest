@@ -189,14 +189,17 @@ impl Workspace {
         };
         let id = directory.environment.id.clone();
         let refresh = force_refresh || self.oidc.refresh;
-        #[allow(clippy::needless_update)]
         let input = PlaygroundInput {
             user_id,
             login_identifier,
+            authn_strength: if self.oidc.mfa {
+                "mfa".into()
+            } else {
+                "password".into()
+            },
             refresh,
             refresh_scope,
             faults: fault(self.oidc.fault),
-            ..Default::default()
         };
         self.open_panel(WorkspacePanel::OidcPlayground);
         self.oidc.previous_claims_open = false;
@@ -223,6 +226,7 @@ impl Workspace {
                             })
                             .into();
                         view.oidc.result = Some(result);
+                        view.refresh_oidc_diff_state();
                     }
                     Err(error) => view.fail(error.description),
                 }

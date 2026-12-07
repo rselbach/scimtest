@@ -55,6 +55,7 @@ struct State {
 }
 struct Inner {
     store: Store,
+    diagnostics: Option<crate::diagnostics::Diagnostics>,
     state: Mutex<State>,
     revision: tokio::sync::watch::Sender<u64>,
     handle: Option<tokio::runtime::Handle>,
@@ -63,9 +64,16 @@ struct Inner {
 pub struct Service(Arc<Inner>);
 impl Service {
     pub fn new(store: Store) -> Self {
+        Self::new_inner(store, None)
+    }
+    pub fn with_diagnostics(store: Store, diagnostics: crate::diagnostics::Diagnostics) -> Self {
+        Self::new_inner(store, Some(diagnostics))
+    }
+    fn new_inner(store: Store, diagnostics: Option<crate::diagnostics::Diagnostics>) -> Self {
         let (revision, _) = tokio::sync::watch::channel(0);
         Self(Arc::new(Inner {
             store,
+            diagnostics,
             state: Mutex::new(State::default()),
             revision,
             handle: tokio::runtime::Handle::try_current().ok(),
@@ -107,17 +115,10 @@ impl Service {
         if state.stopping {
             return Err(Error::Conflict("scimtest is shutting down".into()));
         }
-        if let Some(active) = state.jobs.iter().find(|(_, job)| job.running) {
-            return Err(Error::Conflict(if active.0 == id {
-                "sync already running".into()
-            } else {
-                format!(
-                    "a sync is already running for {}; wait for it to finish",
-                    active.1.environment_name
-                )
-            }));
+        if state.jobs.get(id).is_some_and(|job| job.running) {
+            return Err(Error::Conflict("sync already running".into()));
         }
-        let lease = self.0.store.begin_sync()?;
+        let lease = self.0.store.begin_sync_for(id)?;
         let directory = self.0.store.directory(id)?;
         if !directory.environment.settings.scim_enabled {
             return Err(Error::Validation(
@@ -178,7 +179,11 @@ impl Service {
         cancellation: Cancellation,
         lease: SyncLease,
     ) {
-        let mut client = match Client::new(directory.environment.settings.clone(), cancellation) {
+        let mut client = match Client::with_diagnostics(
+            directory.environment.settings.clone(),
+            cancellation,
+            self.0.diagnostics.clone(),
+        ) {
             Ok(client) => client,
             Err(error) => {
                 drop(lease);
@@ -343,9 +348,10 @@ impl Service {
             tokio::task::spawn_blocking(move || super::import::baseline(&store, &load_id))
                 .await
                 .map_err(|error| Error::Io(std::io::Error::other(error)))??;
-        let mut client = Client::new(
+        let mut client = Client::with_diagnostics(
             directory.environment.settings.clone(),
             Cancellation::default(),
+            self.0.diagnostics.clone(),
         )?;
         let result = client.import(&directory).await;
         self.state()?
@@ -398,6 +404,30 @@ impl Service {
             .map(|preview| preview.view.clone())
             .ok_or(Error::NotFound("import preview not found or expired"))
     }
+    pub fn import_preview_diff(&self, id: &str) -> std::result::Result<PreviewDiff, Error> {
+        let directory = self.0.store.directory(id)?;
+        let mut state = self.state()?;
+        if state
+            .previews
+            .get(id)
+            .is_some_and(|preview| preview.expired())
+        {
+            state.previews.remove(id);
+        }
+        let preview = state
+            .previews
+            .get(id)
+            .ok_or(Error::NotFound("import preview not found or expired"))?;
+        Ok(super::import::diff(&directory, preview))
+    }
+    pub fn discard_import_preview(&self, id: &str) -> std::result::Result<(), Error> {
+        let mut state = self.state()?;
+        if state.previews.remove(id).is_some() {
+            drop(state);
+            self.changed();
+        }
+        Ok(())
+    }
     pub fn apply_import(&self, id: &str) -> std::result::Result<String, Error> {
         let mut state = self.state()?;
         let preview = state
@@ -431,9 +461,10 @@ impl Service {
         let directory = tokio::task::spawn_blocking(move || store.directory(&load_id))
             .await
             .map_err(|error| Error::Io(std::io::Error::other(error)))??;
-        let mut client = Client::new(
+        let mut client = Client::with_diagnostics(
             directory.environment.settings.clone(),
             Cancellation::default(),
+            self.0.diagnostics.clone(),
         )?;
         let result = client.discover().await;
         self.state()?

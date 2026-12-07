@@ -8,6 +8,7 @@ mod scim;
 mod tools;
 mod traffic;
 mod updates;
+mod workbench;
 
 use std::{sync::mpsc, time::Duration};
 

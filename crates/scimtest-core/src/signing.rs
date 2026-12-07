@@ -329,6 +329,10 @@ impl Store {
             .collect()
     }
 
+    pub fn published_signing_keys_now(&self, environment: &str) -> Result<Vec<SigningKey>, Error> {
+        self.published_signing_keys(environment, Utc::now())
+    }
+
     pub fn active_signing_key(&self, environment: &str) -> Result<SigningKey, Error> {
         let directory = self.directory(environment)?;
         let mut ring: Vec<StoredSigningKey> = directory

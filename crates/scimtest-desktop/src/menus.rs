@@ -49,6 +49,8 @@ pub fn items(update_label: Option<String>) -> Vec<MenuItem<Workspace>> {
         item("Save", |s, _| s.save_shortcut(), "super+s").menu("File"),
         item("Refresh", |s, _| s.refresh(), "super+r").menu("View"),
         item("Search Directory", |s, _| s.focus_search(), "super+f").menu("View"),
+        item("Command Palette…", |s, _| s.open_palette(), "super+k").menu("View"),
+        item("Inspector & Lab", |s, _| s.open_lab_tab(), "super+shift+l").menu("View"),
         MenuItem::new("Zoom", |_, tx| tx.toggle_maximized()).menu("Window"),
         MenuItem::new("What's New in scimtest", show_release_notes).menu("Help"),
     ];
@@ -97,6 +99,10 @@ pub fn on_key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.refresh();
     } else if matches("mod+f") {
         s.focus_search();
+    } else if matches("mod+k") {
+        s.open_palette();
+    } else if matches("mod+shift+l") {
+        s.open_lab_tab();
     } else if matches("mod+shift+/") {
         open_help(s, tx);
     } else {

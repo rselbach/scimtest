@@ -224,21 +224,30 @@ impl Workspace {
                 if view.selected.as_ref() == Some(&id) {
                     match result {
                         Ok((job, plan, traces, preview)) => {
+                            let finished_now = job.as_ref().is_some_and(|job| {
+                                job.done
+                                    && view.scim_view.job.as_ref().is_none_or(|previous| {
+                                        previous.id != job.id || !previous.done
+                                    })
+                            });
                             if let Some(job) = &job
-                                && job.done
-                                && view
-                                    .scim_view
-                                    .job
-                                    .as_ref()
-                                    .is_none_or(|previous| previous.id != job.id || !previous.done)
+                                && finished_now
                             {
                                 view.message = job.message.clone();
                                 view.failed = !job.success;
                             }
+                            let auto_open = finished_now
+                                && !traces.is_empty()
+                                && view
+                                    .directory()
+                                    .is_some_and(|d| d.environment.settings.scim_auto_open_trace);
                             view.scim_view.job = job;
                             view.scim_view.plan = plan;
                             view.scim_view.traces = traces;
                             view.scim_view.preview = preview;
+                            if auto_open {
+                                view.show_scim_trace();
+                            }
                         }
                         Err(error) => view.fail(error.to_string()),
                     }
@@ -454,8 +463,21 @@ impl Workspace {
             .flex_wrap()
             .center_y()
             .child(sync_btn)
-            .child(import_btn)
-            .child(more_menu);
+            .child(import_btn);
+
+        if self.scim_view.preview.is_some() {
+            bar = bar.child(
+                Button::new("Review diff")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Regular)
+                    .disabled(disabled)
+                    .on_press(|s: &mut Workspace| s.open_scim_import_diff())
+                    .build(k)
+                    .key("scim-review-diff"),
+            );
+        }
+
+        bar = bar.child(more_menu);
 
         let has_trace = !self.scim_view.traces.is_empty()
             || self

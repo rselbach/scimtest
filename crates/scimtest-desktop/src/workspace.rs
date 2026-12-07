@@ -5,8 +5,10 @@ mod dismissal;
 mod editor;
 mod environment;
 mod faults;
+mod lab;
 mod lifecycle;
 mod oidc;
+mod palette;
 mod resilience;
 mod rows;
 mod saml;
@@ -17,6 +19,7 @@ mod tests;
 mod tools;
 mod traffic;
 pub(crate) mod view;
+mod workbench;
 
 use std::{collections::BTreeSet, future::Future, sync::Arc};
 
@@ -35,6 +38,7 @@ pub enum Tab {
     Traffic,
     Resilience,
     Lifecycle,
+    Lab,
 }
 
 /// Full-pane in-shell workspace panels (rendered inside `.workspace-panel`, not as modals).
@@ -45,6 +49,8 @@ pub enum WorkspacePanel {
     ResourceHistory,
     SyncTrace,
     OidcPlayground,
+    ProtocolDocument,
+    ScimImportDiff,
 }
 
 pub enum Editor {
@@ -192,6 +198,13 @@ pub struct Workspace {
     pub(crate) color_scheme: rune::ColorScheme,
     pub(crate) theme_preset: crate::theme::ThemePreset,
     pub(crate) tint_with_theme: bool,
+    pub(crate) palette_open: bool,
+    palette_query: TextEdit,
+    lab: lab::LabState,
+    protocol_doc: Option<workbench::ProtocolDocument>,
+    scim_diff: Option<workbench::ScimDiffState>,
+    oidc_refresh_diff: Option<rune_kit::diff::DiffState>,
+    last_secret_copy: Option<rune::SecretCopy>,
 }
 
 fn edit(value: &str) -> TextEdit {
@@ -281,6 +294,13 @@ impl Workspace {
             color_scheme: preferences.color_scheme,
             theme_preset: preferences.theme,
             tint_with_theme: preferences.tint_with_theme,
+            palette_open: false,
+            palette_query: TextEdit::new(""),
+            lab: lab::LabState::default(),
+            protocol_doc: None,
+            scim_diff: None,
+            oidc_refresh_diff: None,
+            last_secret_copy: None,
         };
         if let Some(failure) = failure {
             view.message = failure;
@@ -515,6 +535,18 @@ impl Workspace {
         self.failed = true;
     }
 
+    pub(super) fn flash(&mut self, message: String) {
+        self.message = message;
+        self.failed = false;
+        self.flash_dismissed_text = None;
+    }
+
+    pub(crate) fn open_lab_tab(&mut self) {
+        if !self.account_locked() && !self.account_open {
+            self.show_tab(Tab::Lab);
+        }
+    }
+
     fn directory(&self) -> Option<&Directory> {
         self.directories
             .iter()
@@ -553,7 +585,8 @@ impl Workspace {
                 | Tab::Saml
                 | Tab::Traffic
                 | Tab::Resilience
-                | Tab::Lifecycle => BTreeSet::new(),
+                | Tab::Lifecycle
+                | Tab::Lab => BTreeSet::new(),
             })
             .unwrap_or_default();
         self.selected_rows.retain(|id| valid.contains(id));
@@ -650,7 +683,10 @@ impl Workspace {
                 self.message.clear();
                 self.panel = Some(WorkspacePanel::OidcPlayground);
             }
-            WorkspacePanel::ResourceHistory | WorkspacePanel::SyncTrace => {
+            WorkspacePanel::ResourceHistory
+            | WorkspacePanel::SyncTrace
+            | WorkspacePanel::ProtocolDocument
+            | WorkspacePanel::ScimImportDiff => {
                 self.editor = None;
                 self.editor_dirty = false;
                 self.discarding = false;
@@ -900,18 +936,31 @@ impl Workspace {
         if tab == Tab::Traffic {
             self.refresh_traffic();
         }
+        if tab == Tab::Lab {
+            self.refresh_lab_keys();
+        }
     }
 
-    /// Focuses the directory search, as ⌘F does.
+    pub(super) fn effective_base_url(&self) -> String {
+        self.tunnel_snapshot
+            .public_url
+            .clone()
+            .unwrap_or_else(|| self.api_url.clone())
+    }
+
+    /// Focuses the directory or traffic search, as ⌘F does.
     pub(crate) fn focus_search(&mut self) {
         if !self.busy
             && !self.account_locked()
             && !self.account_open
             && self.panel.is_none()
             && self.editor.is_none()
-            && matches!(self.tab, Tab::Users | Tab::Groups | Tab::Environments)
         {
-            self.search.focused = true;
+            match self.tab {
+                Tab::Users | Tab::Groups => self.search.focused = true,
+                Tab::Traffic => self.traffic.filter_query.focused = true,
+                _ => {}
+            }
         }
     }
 
@@ -1344,5 +1393,33 @@ pub const SCENES: &[Scene] = &[
         s.updates.set_preview_snapshot(preview_update_snapshot(
             scimtest_core::update::Status::Ready,
         ));
+    }),
+    ("lab", |s| {
+        s.show_tab(Tab::Lab);
+        if let Ok(xsw) = scimtest_core::lab::sample_xsw_saml(&s.store, s.selected.as_deref()) {
+            let trust = scimtest_core::lab::TrustContext::from_store(&s.store, None);
+            let report = scimtest_core::lab::inspect(&xsw, &trust);
+            s.lab.input = TextEdit::new(&xsw);
+            s.lab.primary_edit = TextEdit::new(&report.pretty_primary);
+            s.lab.report = Some(report);
+        }
+    }),
+    ("lab-diff", |s| {
+        s.lab.subtab = lab::LabSubtab::Diff;
+        s.lab.diff_left = TextEdit::new(
+            r#"{"sub":"user_troy","email":"troy@greendale.edu","role":"student","iat":100}"#,
+        );
+        s.lab.diff_right = TextEdit::new(
+            r#"{"sub":"user_troy","email":"troy@greendale.edu","role":"repairman","iat":200}"#,
+        );
+        s.show_tab(Tab::Lab);
+        s.run_lab_diff();
+    }),
+    ("lab-pki", |s| {
+        s.lab.subtab = lab::LabSubtab::Pki;
+        s.show_tab(Tab::Lab);
+    }),
+    ("command-palette", |s| {
+        s.open_palette();
     }),
 ];

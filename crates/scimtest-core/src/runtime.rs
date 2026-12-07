@@ -184,7 +184,8 @@ impl Runtime {
             Some(true),
             Some(options.debug_secrets),
         )?;
-        let scim = crate::scim::Service::new(store.clone());
+        let scim =
+            crate::scim::Service::with_diagnostics(store.clone(), identity.diagnostics().clone());
         let force_shutdown = tokio_util::sync::CancellationToken::new();
         let (activation, _) = tokio::sync::watch::channel(0);
         let router = api::router_with_runtime(

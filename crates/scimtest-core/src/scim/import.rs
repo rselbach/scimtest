@@ -12,6 +12,29 @@ pub(super) struct Preview {
     pub groups: Vec<Group>,
     pub traces: Vec<Trace>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewChangeKind {
+    Added,
+    Updated,
+    Removed,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PreviewItemDiff {
+    pub resource_type: String,
+    pub id: String,
+    pub label: String,
+    pub change: PreviewChangeKind,
+    pub before: String,
+    pub after: String,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct PreviewDiff {
+    pub view: PreviewView,
+    pub items: Vec<PreviewItemDiff>,
+    pub before_snapshot: String,
+    pub after_snapshot: String,
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct PreviewView {
     pub added: usize,
@@ -188,6 +211,56 @@ pub(super) fn baseline(
         .collect();
     Ok((directory, digest))
 }
+fn user_label(user: &User) -> String {
+    let name = format!("{} {}", user.fields.given_name, user.fields.family_name)
+        .trim()
+        .to_owned();
+    if name.is_empty() {
+        user.fields.email.clone()
+    } else if user.fields.email.is_empty() {
+        name
+    } else {
+        format!("{name} ({})", user.fields.email)
+    }
+}
+fn user_snapshot_value(user: &User) -> Value {
+    json!({
+        "id": user.id,
+        "remote_id": user.remote_id,
+        "given_name": user.fields.given_name,
+        "family_name": user.fields.family_name,
+        "email": user.fields.email,
+        "username": user.fields.username,
+        "active": user.fields.active,
+        "employee_number": user.fields.employee_number,
+        "cost_center": user.fields.cost_center,
+        "organization": user.fields.organization,
+        "division": user.fields.division,
+        "department": user.fields.department,
+        "manager_id": user.fields.manager_id,
+    })
+}
+fn group_snapshot_value(group: &Group) -> Value {
+    json!({
+        "id": group.id,
+        "remote_id": group.remote_id,
+        "display_name": group.fields.display_name,
+        "member_ids": group.fields.member_ids,
+    })
+}
+fn user_changed(existing: &User, incoming: &User) -> bool {
+    existing.fields.given_name != incoming.fields.given_name
+        || existing.fields.family_name != incoming.fields.family_name
+        || existing.fields.email != incoming.fields.email
+        || existing.fields.username != incoming.fields.username
+        || existing.fields.active != incoming.fields.active
+        || existing.fields.employee_number != incoming.fields.employee_number
+        || existing.fields.cost_center != incoming.fields.cost_center
+        || existing.fields.organization != incoming.fields.organization
+        || existing.fields.division != incoming.fields.division
+        || existing.fields.department != incoming.fields.department
+        || existing.fields.manager_id != incoming.fields.manager_id
+}
 pub(super) fn changes(
     directory: &Directory,
     users: &[User],
@@ -209,15 +282,7 @@ pub(super) fn changes(
     for user in users {
         match current_users.remove(&user.id) {
             None => added += 1,
-            Some(existing)
-                if existing.fields.given_name != user.fields.given_name
-                    || existing.fields.family_name != user.fields.family_name
-                    || existing.fields.email != user.fields.email
-                    || existing.fields.username != user.fields.username
-                    || existing.fields.active != user.fields.active =>
-            {
-                updated += 1
-            }
+            Some(existing) if user_changed(&existing, user) => updated += 1,
             _ => {}
         }
     }
@@ -235,13 +300,141 @@ pub(super) fn changes(
     }
     (added, updated, current_users.len() + current_groups.len())
 }
+pub(super) fn diff(directory: &Directory, preview: &Preview) -> PreviewDiff {
+    let mut current_users = directory
+        .projected_users()
+        .into_iter()
+        .filter(|user| !user.deleted)
+        .map(|user| (user.id.clone(), user))
+        .collect::<HashMap<_, _>>();
+    let mut current_groups = directory
+        .projected_groups()
+        .into_iter()
+        .filter(|group| !group.deleted)
+        .map(|group| (group.id.clone(), group))
+        .collect::<HashMap<_, _>>();
+    let mut items = Vec::new();
+    let mut before_users = directory
+        .projected_users()
+        .into_iter()
+        .filter(|user| !user.deleted)
+        .collect::<Vec<_>>();
+    before_users.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut after_users = preview.users.clone();
+    after_users.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut before_groups = directory
+        .projected_groups()
+        .into_iter()
+        .filter(|group| !group.deleted)
+        .collect::<Vec<_>>();
+    before_groups.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut after_groups = preview.groups.clone();
+    after_groups.sort_by(|a, b| a.id.cmp(&b.id));
+
+    for user in &after_users {
+        let label = user_label(user);
+        let after = serde_json::to_string_pretty(&user_snapshot_value(user)).unwrap_or_default();
+        match current_users.remove(&user.id) {
+            None => items.push(PreviewItemDiff {
+                resource_type: "user".into(),
+                id: user.id.clone(),
+                label,
+                change: PreviewChangeKind::Added,
+                before: String::new(),
+                after,
+            }),
+            Some(existing) if user_changed(&existing, user) => items.push(PreviewItemDiff {
+                resource_type: "user".into(),
+                id: user.id.clone(),
+                label,
+                change: PreviewChangeKind::Updated,
+                before: serde_json::to_string_pretty(&user_snapshot_value(&existing))
+                    .unwrap_or_default(),
+                after,
+            }),
+            _ => {}
+        }
+    }
+    let mut removed_users = current_users.into_values().collect::<Vec<_>>();
+    removed_users.sort_by(|a, b| a.id.cmp(&b.id));
+    for user in removed_users {
+        let label = user_label(&user);
+        items.push(PreviewItemDiff {
+            resource_type: "user".into(),
+            id: user.id.clone(),
+            label,
+            change: PreviewChangeKind::Removed,
+            before: serde_json::to_string_pretty(&user_snapshot_value(&user)).unwrap_or_default(),
+            after: String::new(),
+        });
+    }
+    for group in &after_groups {
+        let label = group.fields.display_name.clone();
+        let after = serde_json::to_string_pretty(&group_snapshot_value(group)).unwrap_or_default();
+        match current_groups.remove(&group.id) {
+            None => items.push(PreviewItemDiff {
+                resource_type: "group".into(),
+                id: group.id.clone(),
+                label,
+                change: PreviewChangeKind::Added,
+                before: String::new(),
+                after,
+            }),
+            Some(existing)
+                if existing.fields.display_name != group.fields.display_name
+                    || existing.fields.member_ids != group.fields.member_ids =>
+            {
+                items.push(PreviewItemDiff {
+                    resource_type: "group".into(),
+                    id: group.id.clone(),
+                    label,
+                    change: PreviewChangeKind::Updated,
+                    before: serde_json::to_string_pretty(&group_snapshot_value(&existing))
+                        .unwrap_or_default(),
+                    after,
+                });
+            }
+            _ => {}
+        }
+    }
+    let mut removed_groups = current_groups.into_values().collect::<Vec<_>>();
+    removed_groups.sort_by(|a, b| a.id.cmp(&b.id));
+    for group in removed_groups {
+        items.push(PreviewItemDiff {
+            resource_type: "group".into(),
+            id: group.id.clone(),
+            label: group.fields.display_name.clone(),
+            change: PreviewChangeKind::Removed,
+            before: serde_json::to_string_pretty(&group_snapshot_value(&group)).unwrap_or_default(),
+            after: String::new(),
+        });
+    }
+
+    let before_snapshot = serde_json::to_string_pretty(&json!({
+        "users": before_users.iter().map(user_snapshot_value).collect::<Vec<_>>(),
+        "groups": before_groups.iter().map(group_snapshot_value).collect::<Vec<_>>(),
+    }))
+    .unwrap_or_default();
+    let after_snapshot = serde_json::to_string_pretty(&json!({
+        "users": after_users.iter().map(user_snapshot_value).collect::<Vec<_>>(),
+        "groups": after_groups.iter().map(group_snapshot_value).collect::<Vec<_>>(),
+    }))
+    .unwrap_or_default();
+
+    PreviewDiff {
+        view: preview.view.clone(),
+        items,
+        before_snapshot,
+        after_snapshot,
+    }
+}
 impl crate::Store {
     pub(super) fn apply_scim_import(
         &self,
         id: &str,
         preview: &Preview,
     ) -> std::result::Result<(), Error> {
-        let _mutation = self.mutation()?;
+        let _mutation = self.mutation_for(id)?;
         let (_, digest) = baseline(self, id)?;
         if digest != preview.view.digest {
             return Err(Error::Conflict(

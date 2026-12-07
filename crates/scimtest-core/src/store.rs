@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs::{self, OpenOptions},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
@@ -35,7 +36,7 @@ struct Inner {
     connection: Mutex<Connection>,
     revision: watch::Sender<u64>,
     path: std::path::PathBuf,
-    sync_active: Mutex<bool>,
+    sync_active: Mutex<HashSet<String>>,
 }
 
 #[derive(Clone)]
@@ -73,7 +74,7 @@ impl Store {
             connection: Mutex::new(connection),
             revision,
             path: path.to_path_buf(),
-            sync_active: Mutex::new(false),
+            sync_active: Mutex::new(HashSet::new()),
         })))
     }
 
@@ -164,7 +165,7 @@ impl Store {
         id: &str,
         patch: EnvironmentPatch,
     ) -> Result<Environment, Error> {
-        let _mutation = self.mutation()?;
+        let _mutation = self.mutation_for(id)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let mut directory = load_directory(&transaction, id)?;
@@ -237,7 +238,7 @@ impl Store {
     }
 
     pub fn delete_environment(&self, id: &str) -> Result<(), Error> {
-        let _mutation = self.mutation()?;
+        let _mutation = self.mutation_for(id)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         load_directory(&transaction, id)?;
@@ -272,7 +273,7 @@ impl Store {
         id: &str,
         edit: impl FnOnce(&mut Directory) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let _mutation = self.mutation()?;
+        let _mutation = self.mutation_for(id)?;
         self.edit_internal(id, edit)
     }
 
@@ -282,9 +283,9 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn mutation(&self) -> Result<MutexGuard<'_, bool>, Error> {
+    pub(crate) fn mutation(&self) -> Result<MutexGuard<'_, HashSet<String>>, Error> {
         let active = self.0.sync_active.lock().map_err(|_| Error::Lock)?;
-        if *active {
+        if !active.is_empty() {
             return Err(Error::Conflict(
                 "a sync is running; wait for it to finish or cancel it".into(),
             ));
@@ -292,10 +293,20 @@ impl Store {
         Ok(active)
     }
 
-    pub(crate) fn begin_sync(&self) -> Result<SyncLease, Error> {
-        let mut active = self.mutation()?;
-        *active = true;
-        Ok(SyncLease(self.clone()))
+    pub(crate) fn mutation_for(&self, id: &str) -> Result<MutexGuard<'_, HashSet<String>>, Error> {
+        let active = self.0.sync_active.lock().map_err(|_| Error::Lock)?;
+        if active.contains(id) {
+            return Err(Error::Conflict(
+                "a sync is running; wait for it to finish or cancel it".into(),
+            ));
+        }
+        Ok(active)
+    }
+
+    pub(crate) fn begin_sync_for(&self, id: &str) -> Result<SyncLease, Error> {
+        let mut active = self.mutation_for(id)?;
+        active.insert(id.to_owned());
+        Ok(SyncLease(self.clone(), id.to_owned()))
     }
 
     pub(crate) fn edit_internal<T>(
@@ -379,11 +390,13 @@ fn ensure_client_available(
     Ok(())
 }
 
-pub(crate) struct SyncLease(Store);
+pub(crate) struct SyncLease(Store, String);
 impl Drop for SyncLease {
     fn drop(&mut self) {
         match self.0.0.sync_active.lock() {
-            Ok(mut active) => *active = false,
+            Ok(mut active) => {
+                active.remove(&self.1);
+            }
             Err(error) => eprintln!("Release SCIM mutation guard: {error}"),
         }
     }

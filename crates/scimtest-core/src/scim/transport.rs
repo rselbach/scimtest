@@ -80,15 +80,13 @@ impl Client {
         decode: bool,
         trace: &mut Trace,
     ) -> Result<Value> {
+        let url = format!(
+            "{}{path}",
+            self.settings.scim_base_url.trim_end_matches('/')
+        );
         let mut request = self
             .http
-            .request(
-                method.clone(),
-                format!(
-                    "{}{path}",
-                    self.settings.scim_base_url.trim_end_matches('/')
-                ),
-            )
+            .request(method.clone(), &url)
             .bearer_auth(&self.settings.scim_bearer_token)
             .header("Accept", "application/scim+json");
         if let Some(payload) = payload {
@@ -96,8 +94,33 @@ impl Client {
                 .header("Content-Type", "application/scim+json")
                 .body(payload.to_owned());
         }
-        let mut response = request.send().await?;
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                if let Some(diagnostics) = &self.diagnostics {
+                    let _ = diagnostics.scim(
+                        method.as_str(),
+                        &url,
+                        &self.settings.scim_bearer_token,
+                        payload.unwrap_or_default().as_bytes(),
+                        None,
+                        &axum::http::HeaderMap::new(),
+                        error.to_string().as_bytes(),
+                    );
+                }
+                return Err(error.into());
+            }
+        };
         let status = response.status();
+        let mut response_headers = axum::http::HeaderMap::new();
+        for (name, value) in response.headers() {
+            if let (Ok(name), Ok(value)) = (
+                axum::http::HeaderName::from_bytes(name.as_str().as_bytes()),
+                axum::http::HeaderValue::from_bytes(value.as_bytes()),
+            ) {
+                response_headers.append(name, value);
+            }
+        }
         trace.status = format!(
             "{} {}",
             status.as_u16(),
@@ -116,6 +139,18 @@ impl Client {
                 return Err(Failure::new("SCIM response body exceeds 10 MiB"));
             }
             bytes.extend_from_slice(&chunk);
+        }
+        if let Some(diagnostics) = &self.diagnostics {
+            let status_code = axum::http::StatusCode::from_u16(status.as_u16()).ok();
+            let _ = diagnostics.scim(
+                method.as_str(),
+                &url,
+                &self.settings.scim_bearer_token,
+                payload.unwrap_or_default().as_bytes(),
+                status_code,
+                &response_headers,
+                &bytes,
+            );
         }
         trace.response_body = String::from_utf8_lossy(&bytes).trim().into();
         if !status.is_success() {

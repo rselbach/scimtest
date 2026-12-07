@@ -1036,6 +1036,14 @@ impl Workspace {
                 in_tab && self.tab == Tab::Traffic,
                 ui,
             ))
+            .child(self.navigation_item(
+                Tab::Lab,
+                "Inspector & Lab",
+                &icons::FLASK,
+                None,
+                in_tab && self.tab == Tab::Lab,
+                ui,
+            ))
             .child(sidebar_action(
                 "settings",
                 "Settings",
@@ -1085,6 +1093,15 @@ impl Workspace {
                         .on_select(|s: &mut Workspace| {
                             s.open_menu = None;
                             s.refresh();
+                        }),
+                )
+                .item(
+                    MenuItem::new("Command Palette…")
+                        .key("app-menu-palette")
+                        .shortcut("Ctrl+K")
+                        .on_select(|s: &mut Workspace| {
+                            s.open_menu = None;
+                            s.open_palette();
                         }),
                 )
                 .item(
@@ -1200,6 +1217,18 @@ impl Workspace {
             .child(logo)
             .child(font_text("scimtest", 13.5, SEMIBOLD, p.topbar_fg, ui))
             .child(el().grow(1.0))
+            .child(
+                Button::new(if cfg!(target_os = "macos") {
+                    "Command Palette  ⌘K"
+                } else {
+                    "Command Palette  Ctrl+K"
+                })
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Regular)
+                .on_press(|s: &mut Workspace| s.open_palette())
+                .build(k)
+                .key("command-palette-trigger"),
+            )
             .child(font_text("Active environment", 12.0, MEDIUM, p.muted, ui))
             .child(
                 dropdown(
@@ -1472,7 +1501,13 @@ impl Workspace {
             Tab::Traffic => (
                 "Traffic",
                 &icons::PULSE,
-                "Live OIDC and SAML request and response transcripts for debugging sign-in flows."
+                "Live OIDC, SAML, and SCIM request and response transcripts for debugging flows."
+                    .into(),
+            ),
+            Tab::Lab => (
+                "Inspector & Lab",
+                &icons::FLASK,
+                "Air-gapped JWT/SAML/X.509 decoder, semantic diff, clone-and-tamper re-signer, and local PKI."
                     .into(),
             ),
         };
@@ -1519,8 +1554,7 @@ impl Workspace {
                         .control_size(ControlSize::Large)
                         .disabled(self.busy || no_environment)
                         .on_press(|s: &mut Workspace| {
-                            s.tab = Tab::Resilience;
-                            s.refresh_identity();
+                            s.show_tab(Tab::Resilience);
                         })
                         .build(k)
                         .key("open-faults"),
@@ -1546,7 +1580,7 @@ impl Workspace {
                     status_pill("Not recording", p.muted, ui)
                 }
             }
-            Tab::Lifecycle => el(),
+            Tab::Lifecycle | Tab::Lab => el(),
         }
     }
 
@@ -1557,6 +1591,7 @@ impl Workspace {
             Tab::Traffic => self.traffic_inspector(ui, layer),
             Tab::Oidc => self.oidc_inspector(ui, layer),
             Tab::Saml => self.saml_inspector(ui, layer),
+            Tab::Lab => self.lab_inspector(ui, layer),
             Tab::Users | Tab::Groups | Tab::Environments => self.table(ui, layer),
         }
     }
@@ -1725,6 +1760,8 @@ impl Workspace {
                 )
             }
             (_, WorkspacePanel::OidcPlayground) => self.oidc_playground_panel(ui, layer),
+            (_, WorkspacePanel::ProtocolDocument) => self.protocol_document_panel(ui),
+            (_, WorkspacePanel::ScimImportDiff) => self.scim_import_diff_panel(ui),
             _ => workspace_panel(
                 "workspace-panel",
                 "Panel",
@@ -1743,11 +1780,7 @@ impl Workspace {
     fn status_bar(&self, ui: &Ui) -> El {
         let p = ui.p;
         let k = &ui.k;
-        let idp_base = self
-            .tunnel_snapshot
-            .public_url
-            .clone()
-            .unwrap_or_else(|| self.api_url.clone());
+        let idp_base = self.effective_base_url();
 
         let mut bar = row()
             .w_full()
@@ -2356,5 +2389,11 @@ pub fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     }
     s.discard_confirmation(&ui, &mut layer);
     s.settings_dialog(&ui, &mut layer);
-    rune_kit::root(body.font(ui.k.ty.ui).color(p.text), layer)
+    s.command_palette_dialog(&ui, &mut layer);
+    rune_kit::root(
+        body.font(ui.k.ty.ui)
+            .color(p.text)
+            .on_drop_files(|s: &mut Workspace, paths, _| s.handle_dropped_files(paths)),
+        layer,
+    )
 }
