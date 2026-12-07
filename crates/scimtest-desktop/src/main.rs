@@ -171,6 +171,10 @@ fn main() -> Result<()> {
     }
     let options = Options::parse_cli();
     let no_open = options.no_open;
+    let termination_listener = {
+        let _entered = executor.enter();
+        scimtest_core::runtime::listen_for_termination()?
+    };
     let service = match executor.block_on(Runtime::launch_desktop(options, executor.handle()))? {
         Launch::Started(service) => *service,
         Launch::Existing(instance) => {
@@ -238,14 +242,14 @@ fn main() -> Result<()> {
     for item in menus::items(update_label) {
         app = app.menu_item(item);
     }
-    let _tray = start_tray(shell.clone());
     let termination = shell.clone();
     executor.spawn(async move {
-        match scimtest_core::runtime::wait_for_termination().await {
+        match termination_listener.wait().await {
             Ok(()) => termination.quit(),
             Err(error) => eprintln!("Listen for termination: {error}"),
         }
     });
+    let _tray = start_tray(shell.clone());
     let activation = shell.clone();
     executor.spawn(async move {
         while activations.changed().await.is_ok() {

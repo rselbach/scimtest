@@ -87,8 +87,9 @@ def main():
                         pending.sendall(b"GET /-/ready HTTP/1.1\r\nHost: localhost\r\n")
                         time.sleep(0.5)
                         process.send_signal(signal.SIGTERM)
-                        if process.wait(timeout=10) != 0:
-                            raise RuntimeError("desktop shutdown failed")
+                        exit_code = process.wait(timeout=10)
+                        if exit_code != 0:
+                            raise RuntimeError(f"desktop shutdown failed (exit code {exit_code})")
                     if lock.read_bytes():
                         raise RuntimeError("desktop did not clear its instance metadata")
                 except Exception:

@@ -16,6 +16,11 @@ mod ports;
 mod shutdown;
 pub use instance::{Instance, Launch};
 pub use options::{Options, version};
+pub use shutdown::TerminationListener;
+
+pub fn listen_for_termination() -> Result<TerminationListener> {
+    TerminationListener::listen()
+}
 
 pub async fn wait_for_termination() -> Result<()> {
     shutdown::signal().await

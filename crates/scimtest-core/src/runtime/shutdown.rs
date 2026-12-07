@@ -131,19 +131,41 @@ pub(super) async fn wait_server(
         None => std::future::pending().await,
     }
 }
-pub(super) async fn signal() -> Result<()> {
+pub struct TerminationListener {
     #[cfg(unix)]
-    {
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                .context("Listen for termination")?;
-        tokio::select! {
-            result=tokio::signal::ctrl_c()=>result.context("Wait for interrupt"),
-            _=terminate.recv()=>Ok(()),
+    terminate: tokio::signal::unix::Signal,
+}
+
+impl TerminationListener {
+    pub fn listen() -> Result<Self> {
+        #[cfg(unix)]
+        {
+            let terminate =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .context("Listen for termination")?;
+            Ok(Self { terminate })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {})
         }
     }
-    #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c().await.context("Wait for interrupt")
+
+    pub async fn wait(mut self) -> Result<()> {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result.context("Wait for interrupt"),
+                _ = self.terminate.recv() => Ok(()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            tokio::signal::ctrl_c().await.context("Wait for interrupt")
+        }
     }
+}
+
+pub(super) async fn signal() -> Result<()> {
+    TerminationListener::listen()?.wait().await
 }
