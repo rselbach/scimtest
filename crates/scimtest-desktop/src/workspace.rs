@@ -11,6 +11,7 @@ mod oidc;
 mod palette;
 mod phase2;
 mod phase3;
+mod phase4;
 mod resilience;
 mod rows;
 mod saml;
@@ -46,6 +47,8 @@ pub enum Tab {
     ReverseRp,
     Protocols,
     Ldap,
+    Assurance,
+    AgentBridge,
 }
 
 /// Full-pane in-shell workspace panels (rendered inside `.workspace-panel`, not as modals).
@@ -217,6 +220,8 @@ pub struct Workspace {
     reverse_rp: phase2::ReverseRpState,
     protocols: phase3::ProtocolsState,
     ldap_ui: phase3::LdapUiState,
+    assurance: phase4::AssuranceState,
+    agent_bridge: phase4::AgentBridgeUiState,
 }
 
 fn edit(value: &str) -> TextEdit {
@@ -318,12 +323,16 @@ impl Workspace {
             reverse_rp: phase2::ReverseRpState::default(),
             protocols: phase3::ProtocolsState::default(),
             ldap_ui: phase3::LdapUiState::default(),
+            assurance: phase4::AssuranceState::default(),
+            agent_bridge: phase4::AgentBridgeUiState::default(),
         };
         view.refresh_breakpoints();
         view.refresh_mock_scim();
         view.refresh_reverse_rp();
         view.refresh_protocols();
         view.refresh_ldap();
+        view.refresh_assurance_defaults();
+        view.refresh_agent_bridge();
         if let Some(failure) = failure {
             view.message = failure;
             view.failed = true;
@@ -530,6 +539,16 @@ impl Workspace {
                 });
             }
         });
+        let lander = self.lander.clone();
+        let mut mcp_changes = self.identity.agent_bridge().subscribe();
+        self.executor.spawn(async move {
+            while mcp_changes.changed().await.is_ok() {
+                lander.send(|view, _| {
+                    view.refresh_agent_bridge();
+                    true
+                });
+            }
+        });
     }
 
     /// Runs `work` on a blocking worker and hands its result to `land` on the UI thread.
@@ -629,7 +648,9 @@ impl Workspace {
                 | Tab::MockScim
                 | Tab::ReverseRp
                 | Tab::Protocols
-                | Tab::Ldap => BTreeSet::new(),
+                | Tab::Ldap
+                | Tab::Assurance
+                | Tab::AgentBridge => BTreeSet::new(),
             })
             .unwrap_or_default();
         self.selected_rows.retain(|id| valid.contains(id));
@@ -931,6 +952,9 @@ impl Workspace {
         self.refresh_mock_scim();
         self.refresh_protocols();
         self.refresh_ldap();
+        self.assurance.target_url = TextEdit::new("");
+        self.assurance.bearer_token = TextEdit::new("");
+        self.refresh_assurance_defaults();
         if matches!(self.tab, Tab::Users | Tab::Groups)
             && self
                 .directory()
@@ -999,6 +1023,12 @@ impl Workspace {
         }
         if tab == Tab::Ldap {
             self.refresh_ldap();
+        }
+        if tab == Tab::Assurance {
+            self.refresh_assurance_defaults();
+        }
+        if tab == Tab::AgentBridge {
+            self.refresh_agent_bridge();
         }
     }
 
@@ -1531,5 +1561,37 @@ pub const SCENES: &[Scene] = &[
     }),
     ("ldap", |s| {
         s.show_tab(Tab::Ldap);
+    }),
+    ("gauntlet", |s| {
+        s.assurance.subtab = phase4::AssuranceSubtab::Gauntlet;
+        if let Some(id) = s.selected.clone() {
+            let store = s.store.clone();
+            let base = s.api_url.clone();
+            if let Ok(card) =
+                s.executor
+                    .block_on(scimtest_core::assurance::run_42_probe_security_gauntlet(
+                        &store, &id, &base, false,
+                    ))
+            {
+                s.assurance.gauntlet_card = Some(card);
+            }
+        }
+        s.show_tab(Tab::Assurance);
+    }),
+    ("agent-bridge", |s| {
+        s.identity.agent_bridge().set_read_only_lock(true);
+        s.identity.agent_bridge().record(
+            "list_environments",
+            false,
+            true,
+            "Listed 1 environments".into(),
+        );
+        s.identity.agent_bridge().record(
+            "create_user",
+            true,
+            false,
+            "Blocked by Desktop Read-Only Lock".into(),
+        );
+        s.show_tab(Tab::AgentBridge);
     }),
 ];

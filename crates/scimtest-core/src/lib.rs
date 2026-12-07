@@ -1,4 +1,5 @@
 pub mod api;
+pub mod assurance;
 pub mod backup;
 mod casefold;
 pub mod configuration;
@@ -10,10 +11,12 @@ pub mod intercept;
 pub mod lab;
 pub mod ldap;
 mod legacy;
+pub mod mcp;
 mod migrations;
 pub mod model;
 pub mod oidc;
 mod persistence;
+pub mod project;
 pub mod protocols;
 pub mod rp;
 pub mod runtime;

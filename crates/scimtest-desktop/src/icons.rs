@@ -137,6 +137,16 @@ pub static TREE_BRANCH: Icon = Icon {
     view: 16.0,
     body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" cx="4" cy="3.5" r="1.5"/><circle fill="none" stroke="currentColor" stroke-width="1.5" cx="12" cy="8" r="1.5"/><circle fill="none" stroke="currentColor" stroke-width="1.5" cx="12" cy="12.5" r="1.5"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M4 5v7.5h6.5M4 8h6.5"/>"#,
 };
+pub static CHECK_SHIELD: Icon = Icon {
+    name: "scimtest-check-shield",
+    view: 16.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 1.5 13.5 3.6v4c0 3.2-2.2 5.6-5.5 6.9-3.3-1.3-5.5-3.7-5.5-6.9v-4L8 1.5Z"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="m5.5 8 1.8 1.8 3.4-3.6"/>"#,
+};
+pub static ROBOT: Icon = Icon {
+    name: "scimtest-robot",
+    view: 16.0,
+    body: r#"<rect fill="none" stroke="currentColor" stroke-width="1.5" x="2.5" y="4.5" width="11" height="8.5" rx="2"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M8 2v2.5M6 10h4"/><circle fill="currentColor" cx="5.8" cy="7.8" r="0.9"/><circle fill="currentColor" cx="10.2" cy="7.8" r="0.9"/>"#,
+};
 pub static GITHUB: Icon = Icon {
     name: "scimtest-github",
     view: 24.0,

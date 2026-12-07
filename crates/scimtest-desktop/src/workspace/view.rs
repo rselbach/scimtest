@@ -1012,6 +1012,14 @@ impl Workspace {
                         ui,
                     ),
                 )
+                .child(self.navigation_item(
+                    Tab::Assurance,
+                    "Conformance & Gauntlet",
+                    &icons::CHECK_SHIELD,
+                    None,
+                    in_tab && self.tab == Tab::Assurance,
+                    ui,
+                ))
                 .child(sidebar_action(
                     "environment-settings",
                     "Set up this environment",
@@ -1106,6 +1114,19 @@ impl Workspace {
                 in_tab && self.tab == Tab::ReverseRp,
                 ui,
             ))
+            .child(
+                self.navigation_item(
+                    Tab::AgentBridge,
+                    "Agent Bridge",
+                    &icons::ROBOT,
+                    self.agent_bridge
+                        .snapshot
+                        .read_only_lock
+                        .then(|| badge_pill("Locked", p.warn_soft, p.warn, None, ui)),
+                    in_tab && self.tab == Tab::AgentBridge,
+                    ui,
+                ),
+            )
             .child(sidebar_action(
                 "settings",
                 "Settings",
@@ -1599,6 +1620,18 @@ impl Workspace {
                 &icons::TREE_BRANCH,
                 format!("Localhost-only (127.0.0.1) LDAPv3 server projecting {environment}'s live SQLite users & groups."),
             ),
+            Tab::Assurance => (
+                "Conformance & Security Gauntlet",
+                &icons::CHECK_SHIELD,
+                "Automated SCIM/OIDC conformance suites, 42-probe Red-Team Gauntlet, Ed25519-attested exports, and .scimtest Git bundles."
+                    .into(),
+            ),
+            Tab::AgentBridge => (
+                "Local Agent MCP Bridge",
+                &icons::ROBOT,
+                "Curated 14-tool localhost MCP server (POST /mcp) with live activity log and 1-click Read-Only Lock."
+                    .into(),
+            ),
         };
         page_header(title, subtitle, glyph, self.header_actions(ui, layer), ui)
     }
@@ -1675,7 +1708,9 @@ impl Workspace {
             | Tab::MockScim
             | Tab::ReverseRp
             | Tab::Protocols
-            | Tab::Ldap => el(),
+            | Tab::Ldap
+            | Tab::Assurance
+            | Tab::AgentBridge => el(),
         }
     }
 
@@ -1692,6 +1727,8 @@ impl Workspace {
             Tab::ReverseRp => self.reverse_rp_page(ui, layer),
             Tab::Protocols => self.protocols_page(ui, layer),
             Tab::Ldap => self.ldap_page(ui),
+            Tab::Assurance => self.assurance_page(ui, layer),
+            Tab::AgentBridge => self.agent_bridge_page(ui),
             Tab::Users | Tab::Groups | Tab::Environments => self.table(ui, layer),
         }
     }

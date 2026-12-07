@@ -112,6 +112,18 @@ impl Workspace {
                 active_env.is_some(),
             ),
             (
+                "Conformance & Gauntlet",
+                "Run SCIM/OIDC conformance suites, 42-probe Security Gauntlet & .scimtest bundles",
+                Tab::Assurance,
+                active_env.is_some(),
+            ),
+            (
+                "Agent MCP Bridge",
+                "Inspect local 14-tool MCP server activity and toggle Read-Only Lock",
+                Tab::AgentBridge,
+                true,
+            ),
+            (
                 "Traffic",
                 "Live OIDC, SAML, and SCIM transcripts",
                 Tab::Traffic,

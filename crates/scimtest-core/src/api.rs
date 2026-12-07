@@ -5,6 +5,7 @@ mod identity;
 use authorize::authorize;
 mod keys;
 mod lifecycle;
+mod mcp;
 mod oidc;
 mod playground;
 mod protocols;
@@ -195,6 +196,7 @@ macro_rules! api_routes {
                 .merge(saml::router(state.clone()))
                 .merge(scim_server::router(state.clone()))
                 .merge(rp::router(state.clone()))
+                .merge(mcp::router(state.clone()))
                 .layer(middleware::from_fn_with_state(state, account::local_boundary))
         }
 

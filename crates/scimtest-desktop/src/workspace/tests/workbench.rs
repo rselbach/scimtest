@@ -330,3 +330,40 @@ fn protocols_2026_and_ldap_ui_drive_device_flow_ssf_and_localhost_ldap() {
     fixture.settle();
     assert!(!fixture.state().ldap_ui.status.running);
 }
+
+#[test]
+fn assurance_gauntlet_and_agent_bridge_readonly_lock_work_in_desktop_ui() {
+    let mut fixture = super::oidc::identity_fixture();
+
+    // Conformance & Gauntlet -> run 42-Probe Security Gauntlet against local identity server
+    fixture.click("nav-Conformance & Gauntlet");
+    fixture.settle();
+    assert_eq!(fixture.state().tab, Tab::Assurance);
+    fixture.click("assurance-tab-gauntlet");
+    fixture.settle();
+    fixture.click("gauntlet-run-btn");
+    fixture.wait("42-probe security gauntlet scorecard", |s| {
+        !s.assurance.running && s.assurance.gauntlet_card.is_some()
+    });
+    let card = fixture.state().assurance.gauntlet_card.as_ref().unwrap();
+    assert_eq!(card.findings.len(), 42);
+    assert_eq!(card.grade, "A");
+    assert!(fixture.has("gauntlet-scorecard-pdf"));
+    assert!(fixture.has("gauntlet-scorecard-sarif"));
+
+    // Agent Bridge -> toggle Read-Only Lock & verify state
+    fixture.click("nav-Agent Bridge");
+    fixture.settle();
+    assert_eq!(fixture.state().tab, Tab::AgentBridge);
+    assert!(!fixture.state().agent_bridge.snapshot.read_only_lock);
+    fixture.click("agent-readonly-switch");
+    fixture.settle();
+    assert!(fixture.state().agent_bridge.snapshot.read_only_lock);
+    assert!(
+        fixture
+            .state()
+            .identity
+            .agent_bridge()
+            .is_read_only_locked()
+    );
+}

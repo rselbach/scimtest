@@ -92,6 +92,7 @@ struct Inner {
     protocols: crate::protocols::ProtocolRuntime,
     ssf: crate::ssf::SsfRuntime,
     ldap: crate::ldap::LdapService,
+    agent_bridge: crate::mcp::AgentBridge,
     memory: Mutex<Memory>,
     revision: tokio::sync::watch::Sender<u64>,
     runtime: Option<tokio::runtime::Handle>,
@@ -189,6 +190,7 @@ impl Identity {
             protocols: crate::protocols::ProtocolRuntime::new(),
             ssf: crate::ssf::SsfRuntime::new(),
             ldap: crate::ldap::LdapService::new(),
+            agent_bridge: crate::mcp::AgentBridge::new(),
             revision: revision.clone(),
             runtime: tokio::runtime::Handle::try_current().ok(),
             memory: Mutex::new(Memory {
@@ -224,6 +226,9 @@ impl Identity {
     }
     pub fn ldap(&self) -> crate::ldap::LdapService {
         self.0.ldap.clone()
+    }
+    pub fn agent_bridge(&self) -> crate::mcp::AgentBridge {
+        self.0.agent_bridge.clone()
     }
     pub fn notify_changed(&self) {
         self.0.revision.send_modify(|v| *v = v.wrapping_add(1));
