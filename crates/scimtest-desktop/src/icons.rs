@@ -59,9 +59,10 @@ pub static PULSE: Icon = Icon {
 };
 pub static GLOBE: Icon = Icon {
     name: "scimtest-globe",
-    view: 16.0,
-    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" cx="8" cy="8" r="2.2"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 1.5v2M8 12.5v2M14.5 8h-2M3.5 8h-2M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4M12.6 12.6l-1.4-1.4M4.8 4.8L3.4 3.4"/>"#,
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-8 10 0 20 8-10 0-20"/>"#,
 };
+
 pub static LIFECYCLE: Icon = Icon {
     name: "scimtest-lifecycle",
     view: 16.0,
@@ -99,9 +100,34 @@ pub static MENU: Icon = Icon {
 };
 pub static SETTINGS: Icon = Icon {
     name: "scimtest-settings",
-    view: 16.0,
-    body: r#"<circle fill="none" stroke="currentColor" stroke-width="1.5" cx="8" cy="8" r="2.2"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/>"#,
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M10 2h4l.8 2.5 2 .9 2.5-1 2 3.6-2 2v4l2 2-2 3.6-2.5-1-2 .9L14 22h-4l-.8-2.5-2-.9-2.5 1-2-3.6 2-2v-4l-2-2 2-3.6 2.5 1 2-.9Zm6 10a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"/>"#,
 };
+
+pub static SEARCH: Icon = Icon {
+    name: "scimtest-search",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Zm-2 5 5 6"/>"#,
+};
+
+pub static SLIDERS: Icon = Icon {
+    name: "scimtest-sliders",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/>"#,
+};
+
+pub static FOLDER: Icon = Icon {
+    name: "scimtest-folder",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M2 5q0-1 2-1h6l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z"/>"#,
+};
+
+pub static KEY: Icon = Icon {
+    name: "scimtest-key",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M21 8a5 5 0 0 1-6.6 4.7L12 15H9v3H6v3H3v-4l8.3-8.3A5 5 0 1 1 21 8Zm-4-1h.1"/>"#,
+};
+
 pub static FLASK: Icon = Icon {
     name: "scimtest-flask",
     view: 16.0,

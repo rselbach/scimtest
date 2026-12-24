@@ -7,9 +7,7 @@ use axum::{
 use scimtest_core::configuration::SettingsPatch;
 use serde_json::json;
 
-use crate::workspace::{
-    SidebarMode, Tab, Workspace, WorkspacePanel, lab::LabSubtab, phase4::AssuranceSubtab,
-};
+use crate::workspace::{Tab, Workspace, WorkspacePanel, lab::LabSubtab, phase4::AssuranceSubtab};
 
 use super::{EnvironmentPatch, Fixture};
 
@@ -43,7 +41,6 @@ fn command_palette_filters_and_navigates_to_lab_and_protocol_documents() {
 #[test]
 fn inspector_and_lab_decodes_xsw_diffs_mutates_and_manages_pki_keys() {
     let mut fixture = Fixture::new();
-    fixture.click("rail-debug");
     fixture.click("nav-Inspector & Lab");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Lab);
@@ -102,7 +99,6 @@ fn inspector_and_lab_decodes_xsw_diffs_mutates_and_manages_pki_keys() {
 #[test]
 fn oidc_and_saml_protocol_docs_open_in_app_without_browser_bounce() {
     let mut fixture = super::oidc::identity_fixture();
-    fixture.click("rail-protocols");
     fixture.click("nav-OIDC Inspector");
     fixture.settle();
     fixture.click("oidc-jwks-json");
@@ -198,7 +194,6 @@ fn scim_import_preview_opens_structured_diff_view() {
 #[test]
 fn breakpoints_ui_arms_pauses_edits_and_resumes_live_exchange() {
     let mut fixture = Fixture::new();
-    fixture.click("rail-debug");
     fixture.click("nav-Breakpoints");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Breakpoints);
@@ -256,7 +251,6 @@ fn mock_scim_and_reverse_rp_ui_save_and_clone_local_twin() {
     let initial_envs = fixture.state().directories.len();
 
     // Configure Inbound Mock SCIM 2.0 Server
-    fixture.click("rail-protocols");
     fixture.click("nav-Mock SCIM");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::MockScim);
@@ -295,7 +289,6 @@ fn protocols_2026_and_ldap_ui_drive_device_flow_ssf_and_localhost_ldap() {
     let mut fixture = super::oidc::identity_fixture();
 
     // Modern Auth -> Device Flow Verification Card
-    fixture.click("rail-protocols");
     fixture.click("nav-Modern Auth");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Protocols);
@@ -343,7 +336,7 @@ fn assurance_gauntlet_and_agent_bridge_readonly_lock_work_in_desktop_ui() {
     let mut fixture = super::oidc::identity_fixture();
 
     // Conformance & Gauntlet -> run 42-Probe Security Gauntlet against local identity server
-    fixture.click("rail-assurance");
+    fixture.click("nav-Conformance");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Assurance);
     fixture.click("assurance-tab-gauntlet");
@@ -388,7 +381,7 @@ fn conformance_non_loopback_error_highlights_authorize_checkbox() {
             .expect("conformance-allow-remote element")
     };
 
-    fixture.click("rail-assurance");
+    fixture.click("nav-Conformance");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Assurance);
     assert!(fixture.has("nav-Conformance"));
@@ -484,7 +477,7 @@ fn conformance_bearer_token_is_masked_with_reveal_toggle() {
         })
     });
 
-    fixture.click("rail-assurance");
+    fixture.click("nav-Conformance");
     fixture.settle();
     assert_eq!(fixture.state().tab, Tab::Assurance);
 
@@ -528,69 +521,106 @@ fn conformance_bearer_token_is_masked_with_reveal_toggle() {
 
     fixture.click("conformance-token/trailing/reveal");
     assert!(fixture.state().assurance.bearer_token_revealed);
-    fixture.click("rail-directory");
+    fixture.click("nav-Users");
     fixture.settle();
     assert!(!fixture.state().assurance.bearer_token_revealed);
 }
 
 #[test]
-fn sidebar_mode_rail_switches_context_remembers_tabs_and_opens_palette() {
+fn sidebar_groups_fold_independently_and_palette_reveals_the_target() {
     let mut fixture = super::oidc::identity_fixture();
-    let env_id = fixture
-        .state()
-        .selected
-        .clone()
-        .expect("active environment");
+    for key in [
+        "nav-Users",
+        "nav-Groups",
+        "nav-Lifecycle",
+        "bulk-tools",
+        "environment-settings",
+        "nav-Modern Auth",
+        "nav-Traffic",
+        "nav-Breakpoints",
+        "nav-Inspector & Lab",
+        "nav-Conformance",
+    ] {
+        assert!(fixture.has(key), "missing {key}");
+    }
 
-    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Directory);
-    assert!(fixture.has("nav-Users"));
-    assert!(fixture.has("nav-Groups"));
-    assert!(fixture.has("nav-Lifecycle"));
-    assert!(fixture.has("bulk-tools"));
-    assert!(fixture.has("environment-settings"));
-    assert!(!fixture.has("nav-Modern Auth"));
-    assert!(!fixture.has("nav-Traffic"));
-
-    fixture.click("rail-protocols");
-    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Protocols);
-    assert!(fixture.has("nav-Modern Auth"));
-    assert!(!fixture.has("nav-Protocols 2026"));
     fixture.click("nav-Modern Auth");
+    fixture.click("sidebar-directory");
+    fixture.click("sidebar-protocols");
+    assert!(!fixture.has("nav-Users"));
+    assert!(!fixture.has("nav-Modern Auth"));
+    assert!(fixture.has("nav-Traffic"));
     assert_eq!(fixture.state().tab, Tab::Protocols);
-
-    fixture.click("rail-directory");
-    assert_eq!(fixture.state().tab, Tab::Users);
-    fixture.click("rail-protocols");
-    assert_eq!(
-        fixture.state().tab,
-        Tab::Protocols,
-        "Protocols mode should remember Modern Auth when revisited"
-    );
-
-    fixture.click("rail-debug");
-    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Debug);
-    assert_eq!(fixture.state().tab, Tab::Traffic);
-    assert!(fixture.has("nav-Breakpoints"));
-    assert!(fixture.has("nav-Inspector & Lab"));
-
-    fixture.click("rail-assurance");
-    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Assurance);
-    assert_eq!(fixture.state().tab, Tab::Assurance);
-    fixture.click("nav-42-Probe Gauntlet");
-    assert_eq!(fixture.state().assurance.subtab, AssuranceSubtab::Gauntlet);
-    fixture.click("nav-.scimtest Projects");
-    assert_eq!(fixture.state().assurance.subtab, AssuranceSubtab::Projects);
-
-    fixture.click("nav-Environments");
-    assert_eq!(fixture.state().sidebar_mode, SidebarMode::Environments);
-    assert_eq!(fixture.state().tab, Tab::Environments);
-    assert!(fixture.has(&format!("sidebar-env-{env_id}")));
-
-    fixture.click("nav-Agent Bridge");
-    assert_eq!(fixture.state().tab, Tab::AgentBridge);
 
     fixture.click("sidebar-command-palette");
     assert!(fixture.state().palette_open);
+    fixture.type_text("SAML Inspector");
+    fixture.click("palette-item-page-Saml");
+    assert_eq!(fixture.state().tab, Tab::Saml);
+    assert!(fixture.has("nav-SAML Inspector"));
+    assert!(!fixture.has("nav-Users"));
+
+    fixture.click("sidebar-directory");
+    assert!(fixture.has("nav-Users"));
+    assert_eq!(fixture.state().tab, Tab::Saml);
+}
+
+#[test]
+fn sidebar_keeps_status_visible_when_groups_are_folded() {
+    let mut fixture = super::oidc::identity_fixture();
+    fixture.rt.update(|s, _| {
+        s.mock_scim.config.enabled = true;
+        s.breakpoints.snapshot.enabled = true;
+    });
+    fixture.settle();
+    fixture.click("sidebar-protocols");
+    fixture.click("sidebar-debug");
+    assert!(!fixture.has("nav-Mock SCIM"));
+    assert!(!fixture.has("nav-Breakpoints"));
+    for (group, status) in [("sidebar-protocols", "Live"), ("sidebar-debug", "Armed")] {
+        assert!(fixture.rt.elements().iter().any(|el| !el.exiting
+            && el.path.contains(group)
+            && el.text.as_deref() == Some(status)));
+    }
+}
+
+#[test]
+fn sidebar_scrolls_to_assurance_without_moving_search_or_workspace() {
+    let mut fixture = super::oidc::identity_fixture();
+    let projects = "nav-.scimtest Projects";
+    let ([_, top, _, height], _) = fixture.rt.presented("sidebar-scroll").unwrap();
+    let ([_, y, _, row_height], _) = fixture.rt.presented(projects).unwrap();
+    assert!(
+        y + row_height <= top + height,
+        "all groups fit at the default size"
+    );
+
+    fixture.rt.set_viewport((960.0, 640.0), 1.0);
+    fixture.settle();
+    let search = fixture.rt.find("sidebar-command-palette").unwrap();
+    let environments = fixture.rt.find("nav-Environments").unwrap();
+    assert!(fixture.rt.find(projects).unwrap().1 > environments.1);
+    super::oidc::reveal(&mut fixture, "sidebar-scroll", projects);
+    assert_eq!(search, fixture.rt.find("sidebar-command-palette").unwrap());
+    assert_eq!(environments, fixture.rt.find("nav-Environments").unwrap());
+    fixture.click("nav-42-Probe Gauntlet");
+    assert_eq!(fixture.state().tab, Tab::Assurance);
+    assert_eq!(fixture.state().assurance.subtab, AssuranceSubtab::Gauntlet);
+    fixture.click(projects);
+    assert_eq!(fixture.state().assurance.subtab, AssuranceSubtab::Projects);
+    fixture.click("nav-Environments");
+    assert_eq!(fixture.state().tab, Tab::Environments);
+    fixture.click("nav-Agent Bridge");
+    assert_eq!(fixture.state().tab, Tab::AgentBridge);
+}
+
+#[test]
+fn sidebar_omits_inspectors_for_disabled_protocols() {
+    let fixture = Fixture::new();
+    assert!(fixture.has("nav-Modern Auth"));
+    assert!(!fixture.has("nav-OIDC Inspector"));
+    assert!(!fixture.has("nav-SAML Inspector"));
+    assert!(!fixture.has("nav-Fault Injection"));
 }
 
 #[test]

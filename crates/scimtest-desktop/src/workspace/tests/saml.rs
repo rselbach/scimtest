@@ -16,7 +16,6 @@ fn run_saml(fixture: &mut Fixture) {
 #[test]
 fn a_saml_sign_in_shows_the_signed_response_and_previous_history() {
     let mut fixture = identity_fixture();
-    fixture.click("rail-protocols");
     fixture.click("nav-SAML Inspector");
     assert!(fixture.has("saml-empty"));
     assert!(shows(&fixture, "No SAML response recorded"));
@@ -56,7 +55,6 @@ fn a_saml_sign_in_shows_the_signed_response_and_previous_history() {
 #[test]
 fn the_saml_fault_picker_tampers_with_the_next_response() {
     let mut fixture = identity_fixture();
-    fixture.click("rail-protocols");
     fixture.click("nav-SAML Inspector");
     fixture.click("saml-fault");
     choose(&mut fixture, "Wrong audience");
@@ -70,7 +68,6 @@ fn the_saml_fault_picker_tampers_with_the_next_response() {
 #[test]
 fn logging_out_a_saml_session_uses_binding_selector_and_records_logout() {
     let mut fixture = identity_fixture();
-    fixture.click("rail-protocols");
     fixture.click("nav-SAML Inspector");
     run_saml(&mut fixture);
     reveal(&mut fixture, "saml-scroll", "saml-idp-sessions");
@@ -136,7 +133,6 @@ fn missing_slo_url_disables_logout_request_and_shows_hint() {
             .is_some_and(|d| d.environment.settings.saml_slo_url.is_empty())
     });
 
-    fixture.click("rail-protocols");
     fixture.click("nav-SAML Inspector");
     run_saml(&mut fixture);
     reveal(&mut fixture, "saml-scroll", "saml-idp-sessions");
@@ -153,7 +149,6 @@ fn missing_slo_url_disables_logout_request_and_shows_hint() {
 #[test]
 fn ending_a_saml_session_locally() {
     let mut fixture = identity_fixture();
-    fixture.click("rail-protocols");
     fixture.click("nav-SAML Inspector");
     run_saml(&mut fixture);
     reveal(&mut fixture, "saml-scroll", "saml-end-session-0");

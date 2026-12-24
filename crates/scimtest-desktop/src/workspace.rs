@@ -51,19 +51,16 @@ pub enum Tab {
     AgentBridge,
 }
 
-/// Top-level mode selected on the sidebar icon rail.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum SidebarMode {
-    #[default]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SidebarGroup {
     Directory,
     Protocols,
     Debug,
     Assurance,
-    Environments,
 }
 
-impl SidebarMode {
-    pub(super) fn for_tab(tab: Tab) -> Option<Self> {
+impl SidebarGroup {
+    fn for_tab(tab: Tab) -> Option<Self> {
         match tab {
             Tab::Users | Tab::Groups | Tab::Lifecycle => Some(Self::Directory),
             Tab::Oidc | Tab::Saml | Tab::Protocols | Tab::MockScim | Tab::Ldap | Tab::ReverseRp => {
@@ -71,18 +68,7 @@ impl SidebarMode {
             }
             Tab::Traffic | Tab::Resilience | Tab::Breakpoints | Tab::Lab => Some(Self::Debug),
             Tab::Assurance => Some(Self::Assurance),
-            Tab::Environments => Some(Self::Environments),
-            Tab::AgentBridge => None,
-        }
-    }
-
-    fn memory_slot(self) -> Option<usize> {
-        match self {
-            Self::Directory => Some(0),
-            Self::Protocols => Some(1),
-            Self::Debug => Some(2),
-            Self::Assurance => Some(3),
-            Self::Environments => None,
+            Tab::Environments | Tab::AgentBridge => None,
         }
     }
 }
@@ -218,8 +204,7 @@ pub struct Workspace {
     directories: Vec<Directory>,
     selected: Option<String>,
     tab: Tab,
-    pub(crate) sidebar_mode: SidebarMode,
-    sidebar_last_tab: [Option<Tab>; 4],
+    collapsed_groups: BTreeSet<SidebarGroup>,
     panel: Option<WorkspacePanel>,
     editor: Option<Editor>,
     editor_dirty: bool,
@@ -326,8 +311,7 @@ impl Workspace {
             directories,
             selected,
             tab: Tab::Users,
-            sidebar_mode: SidebarMode::Directory,
-            sidebar_last_tab: [None; 4],
+            collapsed_groups: BTreeSet::new(),
             panel: None,
             editor: None,
             editor_dirty: false,
@@ -726,7 +710,7 @@ impl Workspace {
                             view.status_filter = "All";
                             if view.tab == Tab::Environments {
                                 view.tab = Tab::Users;
-                                view.sidebar_mode = SidebarMode::Directory;
+                                view.collapsed_groups.remove(&SidebarGroup::Directory);
                             }
                         }
                         view.replace_snapshot(snapshot);
@@ -743,6 +727,9 @@ impl Workspace {
 
     /// Opens an editor in place of whatever editor was open, unchanged so far.
     fn open_editor(&mut self, editor: Editor) {
+        if matches!(editor, Editor::Environment { .. } | Editor::Tools { .. }) {
+            self.collapsed_groups.remove(&SidebarGroup::Directory);
+        }
         self.panel = None;
         self.editor = Some(editor);
         self.editor_dirty = false;
@@ -780,22 +767,16 @@ impl Workspace {
         self.update_popover_open = false;
         match panel {
             WorkspacePanel::EnvironmentSetup => {
-                self.sidebar_mode = if self.directory().is_some() {
-                    SidebarMode::Directory
-                } else {
-                    SidebarMode::Environments
-                };
                 let environment = self
                     .directory()
                     .map(|directory| directory.environment.clone());
                 self.edit_environment(environment.as_ref());
             }
             WorkspacePanel::BulkTools => {
-                self.sidebar_mode = SidebarMode::Directory;
                 self.open_tools();
             }
             WorkspacePanel::OidcPlayground => {
-                self.sidebar_mode = SidebarMode::Protocols;
+                self.collapsed_groups.remove(&SidebarGroup::Protocols);
                 self.editor = None;
                 self.editor_dirty = false;
                 self.discarding = false;
@@ -900,16 +881,6 @@ impl Workspace {
         parts.join(" · ")
     }
 
-    pub(crate) fn tunnel_footer_badge(&self) -> Option<(&'static str, &'static str)> {
-        match self.tunnel_snapshot.state() {
-            "connected" => Some(("Tunnel connected", "synced")),
-            "authorizing" => Some(("Tunnel needs GitHub auth", "pending")),
-            "failed" => Some(("Tunnel failed", "error")),
-            "connecting" => Some(("Tunnel connecting", "pending")),
-            _ => None,
-        }
-    }
-
     fn edit_environment(&mut self, environment: Option<&Environment>) {
         let settings = (|| {
             let base = self.tunnel_service.effective_base(&self.api_url)?;
@@ -988,20 +959,9 @@ impl Workspace {
 
     fn select_environment(&mut self, id: String) {
         self.selected = Some(id);
-        let enabled = self.directory().is_some_and(|directory| match self.tab {
-            Tab::Oidc => directory.environment.settings.supports_oidc(),
-            Tab::Saml => directory.environment.settings.supports_saml(),
-            Tab::Resilience => {
-                directory.environment.settings.supports_oidc()
-                    || directory.environment.settings.supports_saml()
-            }
-            _ => true,
-        });
-        if !enabled {
+        if !self.tab_available(self.tab) {
             self.tab = Tab::Users;
-            self.sidebar_mode = SidebarMode::Directory;
-        } else if let Some(mode) = SidebarMode::for_tab(self.tab) {
-            self.sidebar_mode = mode;
+            self.collapsed_groups.remove(&SidebarGroup::Directory);
         }
         self.oidc = Default::default();
         self.saml = Default::default();
@@ -1066,49 +1026,13 @@ impl Workspace {
         }
     }
 
-    pub(super) fn select_sidebar_mode(&mut self, mode: SidebarMode) {
-        if self.busy {
-            return;
-        }
-        self.sidebar_mode = mode;
-        let remembered = mode
-            .memory_slot()
-            .and_then(|slot| self.sidebar_last_tab[slot])
-            .filter(|&tab| self.tab_available(tab) && SidebarMode::for_tab(tab) == Some(mode));
-        let target = remembered.unwrap_or(match mode {
-            SidebarMode::Directory => {
-                if self.directory().is_some() {
-                    Tab::Users
-                } else {
-                    Tab::Environments
-                }
-            }
-            SidebarMode::Protocols => {
-                if self.tab_available(Tab::Oidc) {
-                    Tab::Oidc
-                } else if self.tab_available(Tab::Saml) {
-                    Tab::Saml
-                } else {
-                    Tab::Protocols
-                }
-            }
-            SidebarMode::Debug => Tab::Traffic,
-            SidebarMode::Assurance => Tab::Assurance,
-            SidebarMode::Environments => Tab::Environments,
-        });
-        self.show_tab(target);
-    }
-
     fn show_tab(&mut self, tab: Tab) {
         if self.busy {
             return;
         }
         self.tab = tab;
-        if let Some(mode) = SidebarMode::for_tab(tab) {
-            self.sidebar_mode = mode;
-            if let Some(slot) = mode.memory_slot() {
-                self.sidebar_last_tab[slot] = Some(tab);
-            }
+        if let Some(group) = SidebarGroup::for_tab(tab) {
+            self.collapsed_groups.remove(&group);
         }
         if tab != Tab::Assurance {
             self.assurance.bearer_token_revealed = false;
