@@ -28,7 +28,25 @@ impl Identity {
         raw_query: &str,
         post: bool,
     ) -> Result<SamlAuthorization> {
-        let directory = self.0.store.directory_by_slug(slug)?;
+        self.saml_sign_in_directory(
+            self.0.store.directory_by_slug(slug)?,
+            values,
+            cookie,
+            base,
+            raw_query,
+            post,
+        )
+    }
+
+    pub(crate) fn saml_sign_in_directory(
+        &self,
+        directory: Directory,
+        values: &Parameters,
+        cookie: &str,
+        base: &str,
+        raw_query: &str,
+        post: bool,
+    ) -> Result<SamlAuthorization> {
         if !directory.environment.settings.supports_saml() {
             return Err(ProtocolError {
                 status: 404,

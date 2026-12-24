@@ -172,11 +172,18 @@ async fn sso(
     let state_for_cookie = state.clone();
     oidc::protocol(state.clone(),move |identity,store| {
         let base = keys::effective_base(&store,&state.tunnel,&state.host,&headers)?;
-        if post && !json_response {
-            chooser::verify_submission(&state, &slug, "saml", &headers, &values)?;
+        let directory = store.directory_by_slug(&slug)?;
+        let browser = pairing::browser(&state, &directory.environment, &headers, &values, post)?;
+        if browser.submitted && !json_response {
+            chooser::verify_submission(&state, &directory.environment, "saml", &headers, &values)?;
         }
-        let outcome = identity.saml_sign_in(&slug,&values,&oidc::cookie(&headers,&slug),&base,&query,post)?;
+        let outcome = identity.saml_sign_in_directory(
+            directory, &values, &browser.session, &base, &query, browser.submitted,
+        )?;
         match outcome {
+            SamlAuthorization::Chooser { directory, .. } if !browser.paired => {
+                pairing::challenge(&state, &directory.environment, &headers, &values, "")
+            }
             SamlAuthorization::Chooser { directory,options } if !json_response=>{
                 chooser::render(&state, "saml", &headers, &directory, &values, options)
             }

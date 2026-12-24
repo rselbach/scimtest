@@ -7,6 +7,7 @@ mod keys;
 mod lifecycle;
 mod mcp;
 mod oidc;
+mod pairing;
 mod playground;
 mod protocols;
 mod request;

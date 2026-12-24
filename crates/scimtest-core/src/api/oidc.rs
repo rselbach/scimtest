@@ -57,6 +57,10 @@ pub(super) async fn protocol_boundary(
     let req_path = request.uri().path().to_owned();
     let path = req_path.split('/').map(str::to_owned).collect::<Vec<_>>();
     let mut response = next.run(request).await;
+    // Pairing challenges are short-lived credentials, never breakpoint or traffic data.
+    if response.extensions().get::<pairing::Challenge>().is_some() {
+        return response;
+    }
     if let Some((stage, slug)) =
         crate::intercept::BreakpointStage::from_request_path(&req_method, &req_path)
     {
@@ -306,7 +310,6 @@ async fn authorize(
     headers: HeaderMap,
     post: bool,
 ) -> Result<Response, ProtocolError> {
-    let session = cookie(&headers, &slug);
     let callback = format!(
         "http://{}/inspect/oidc/{slug}/playground/callback",
         state.host
@@ -314,6 +317,7 @@ async fn authorize(
     let local = !state.tunneled;
     let state_for_cookie = state.clone();
     protocol(state, move |identity, _| {
+        let directory = identity.directory(&slug)?;
         // Resolve RFC 9126 PAR request_uri if present
         if let Some(request_uri) = values.remove("request_uri") {
             if values.len() != 1 || !values.contains_key("client_id") {
@@ -322,16 +326,23 @@ async fn authorize(
                     "PAR requires only client_id and request_uri",
                 ));
             }
-            let dir = identity.directory(&slug)?;
+
             let par = identity.protocols()
-                .take_par(&dir.environment.id, &request_uri, &values["client_id"])
+                .take_par(&directory.environment.id, &request_uri, &values["client_id"])
                 .map_err(|code| ProtocolError::new(code, "PAR request_uri is invalid, expired, already redeemed, or belongs to another client"))?;
             values = par.params;
         }
-        if post {
-            super::chooser::verify_submission(&state_for_cookie, &slug, "oidc", &headers, &values)?;
+        let browser = pairing::browser(
+            &state_for_cookie, &directory.environment, &headers, &values, post,
+        )?;
+        if browser.submitted {
+            chooser::verify_submission(
+                &state_for_cookie, &directory.environment, "oidc", &headers, &values,
+            )?;
         }
-        let result = identity.authorize(&slug, &values, &session, local, &callback, post)?;
+        let result = identity.authorize_directory(
+            directory, &values, &browser.session, local, &callback, browser.submitted,
+        )?;
         match result {
             Authorization::Redirect(uri) => {
                 if let Ok(location) = url::Url::parse(&uri) {
@@ -353,6 +364,9 @@ async fn authorize(
                 let mut response = redirect(&uri);
                 set_cookie_for(&state_for_cookie, &mut response, &slug, &session, false);
                 Ok(response)
+            }
+            Authorization::Chooser { directory, .. } if !browser.paired => {
+                pairing::challenge(&state_for_cookie, &directory.environment, &headers, &values, "authorize")
             }
             Authorization::Chooser { directory, options } => super::chooser::render(
                 &state_for_cookie,

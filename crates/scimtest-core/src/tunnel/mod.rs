@@ -1,8 +1,11 @@
 mod client;
 mod enrollment;
 mod identity;
+mod pairing;
 mod protocol;
 mod service;
 pub use enrollment::Enrollment;
 pub use identity::InstallationIdentity;
+pub use pairing::PairedBrowser;
+pub(crate) use pairing::{LIFETIME, Poll};
 pub use service::{Config, PublicEndpoint, Service, Snapshot};

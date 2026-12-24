@@ -173,6 +173,13 @@ pub(super) async fn public_boundary(
                 .into_response();
         }
     }
+    if let ["", "oidc", slug, "authorize"] | ["", "saml", slug, "sso"] = segments.as_slice()
+        && request.method() == Method::POST
+        && request.headers().contains_key(pairing::HEADER)
+    {
+        return pairing::poll(&state, request.headers(), slug, &endpoint.prefix)
+            .unwrap_or_else(IntoResponse::into_response);
+    }
     let mut target = path.to_owned();
     if let Some(query) = request.uri().query() {
         target.push('?');

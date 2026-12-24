@@ -365,7 +365,9 @@ async fn public_listener_strips_only_its_prefix_limits_choosers_and_keeps_admin_
         )
         .await;
         assert_eq!(status, 200, "{body}");
-        assert!(body.contains("id=\"chooser-form\""));
+        assert!(body.contains("Pair this browser"));
+        assert!(!body.contains("chooser-form"));
+        assert!(!body.contains("Troy"));
         assert!(body.contains("method=\"post\""));
         assert!(body.contains("action=\"authorize\""));
     }

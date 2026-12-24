@@ -449,6 +449,36 @@ fn saml_metadata_and_certificate_save_to_the_chosen_files() {
 }
 
 #[test]
+fn browser_pairing_is_available_only_when_connected_and_does_not_edit_settings() {
+    let mut fixture = Fixture::new();
+    fixture.click("idp-tunnel");
+    assert!(!fixture.has("pairing-code"));
+    fixture.click("cancel");
+    fixture.rt.update(|state, _| {
+        state.tunnel_snapshot = scimtest_core::tunnel::Snapshot {
+            supported: true,
+            connected: true,
+            public_url: Some("https://scimtest.example/greendale".into()),
+            ..Default::default()
+        };
+    });
+    fixture.settle();
+    fixture.click("footer-tunnel-status");
+    assert!(fixture.has("pairing-code"));
+    fixture.click("pairing-code");
+    fixture.type_text("123 456");
+    fixture.press(Key::Enter);
+    let Some(Editor::Idp { pairing_status, .. }) = &fixture.state().editor else {
+        panic!("pairing must leave the dialog open");
+    };
+    assert!(
+        pairing_status.contains("Invalid or expired code"),
+        "{pairing_status}"
+    );
+    assert!(!fixture.state().editor_dirty);
+}
+
+#[test]
 fn idp_modal_renders_tunnel_states_and_disables_base_url_when_connected() {
     let mut fixture = Fixture::new();
     fixture.click("idp-tunnel");

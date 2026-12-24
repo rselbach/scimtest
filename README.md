@@ -12,6 +12,18 @@ native desktop app, `crates/scimtest-server` public tunnel server).
 - Run tunnel server: `cargo run --locked -p scimtest-server`
 - Verify workspace: `just test`
 
+## Signing in through a tunnel
+
+Use a browser on the same public IP as scimtest Desktop. Start SSO, select
+the matching environment in Desktop, click **Tunnel connected**, and enter
+the six-digit code from your browser within a minute. Only enter codes you
+requested yourself.
+
+Pairing lets that browser sign in as any active user in the environment
+through OIDC or SAML until you quit scimtest. Choose **Revoke access** in
+the same dialog to block new sign-ins. Existing sessions at the relying
+party remain active. Loopback sign-ins don't require pairing.
+
 ## Interface discovery
 
 - Local API writes loopback `url` and `token` to `<state-file>.lock` and

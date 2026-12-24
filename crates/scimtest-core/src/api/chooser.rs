@@ -3,7 +3,7 @@ use super::{
     oidc::{self, escape},
 };
 use crate::{
-    model::{Directory, User},
+    model::{Directory, Environment, User},
     oidc::{ChooserOptions, Parameters, ProtocolError},
 };
 use axum::{
@@ -24,14 +24,18 @@ pub(super) fn merge_submission(values: &mut Parameters, form: Parameters) {
     values.extend(form);
 }
 
+pub(super) fn interactive(values: &Parameters) -> bool {
+    INTERACTIVE.iter().any(|key| values.contains_key(*key))
+}
+
 pub(super) fn verify_submission(
     state: &ApiState,
-    slug: &str,
+    environment: &Environment,
     flow: &str,
     headers: &HeaderMap,
     values: &Parameters,
 ) -> Result<(), ProtocolError> {
-    if !INTERACTIVE.iter().any(|key| values.contains_key(*key)) {
+    if !interactive(values) {
         return Ok(());
     }
     let forbidden = || ProtocolError {
@@ -59,7 +63,6 @@ pub(super) fn verify_submission(
         }
     }
     let token = values.get("csrf_token").ok_or_else(forbidden)?;
-    let environment = state.store.directory_by_slug(slug)?.environment;
     let cookie = oidc::cookie_value(headers, &format!("scimtest_csrf_{}", environment.slug));
     if !state
         .identity
@@ -209,7 +212,7 @@ fn chooser(
     html
 }
 
-fn hidden(values: &Parameters) -> String {
+pub(super) fn hidden(values: &Parameters) -> String {
     let mut fields = values
         .iter()
         .filter(|(key, _)| {

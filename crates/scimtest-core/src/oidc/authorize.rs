@@ -180,7 +180,18 @@ impl Identity {
         callback: &str,
         post: bool,
     ) -> Result<Authorization> {
-        let directory = self.directory(slug)?;
+        self.authorize_directory(self.directory(slug)?, values, cookie, local, callback, post)
+    }
+
+    pub(crate) fn authorize_directory(
+        &self,
+        directory: Directory,
+        values: &Parameters,
+        cookie: &str,
+        local: bool,
+        callback: &str,
+        post: bool,
+    ) -> Result<Authorization> {
         let environment = &directory.environment;
         let settings = &environment.settings;
         if settings.oidc_client_id.is_empty()

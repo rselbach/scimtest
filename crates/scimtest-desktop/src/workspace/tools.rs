@@ -55,8 +55,12 @@ impl Workspace {
             }
         };
         let mut base_url = edit(&config.idp_base_url);
-        base_url.focused = true;
+        let mut pairing = edit("");
+        pairing.focused = self.tunnel_snapshot.connected && self.selected.is_some();
+        base_url.focused = !self.tunnel_snapshot.connected;
         self.open_editor(Editor::Idp {
+            pairing,
+            pairing_status: String::new(),
             base_url,
             trust_proxy: config.trust_forwarded_headers,
         });
@@ -308,7 +312,90 @@ impl Workspace {
         });
     }
 
-    pub(super) fn idp_body(&self, base_url: &TextEdit, trust_proxy: bool, ui: &Ui) -> El {
+    fn pair_browser(&mut self) {
+        let (
+            Some(environment),
+            Some(Editor::Idp {
+                pairing,
+                pairing_status,
+                ..
+            }),
+        ) = (&self.selected, &mut self.editor)
+        else {
+            return;
+        };
+        match self.tunnel_service.pair_browser(environment, &pairing.text) {
+            Ok(()) => {
+                *pairing = edit("");
+                *pairing_status = "Approved. Return to your browser to continue.".into();
+            }
+            Err(error) => *pairing_status = error.to_string(),
+        }
+    }
+
+    fn pairing_controls(&self, pairing: &TextEdit, status: &str, ui: &Ui) -> El {
+        let Some(directory) = self.directory() else {
+            return caption("Select an environment to pair a browser.", ui);
+        };
+        let environment = &directory.environment;
+        let mut controls = col().key("browser-pairing").w_full().gap(8.0)
+            .child(font_text(format!("Pair a browser · {}", environment.name), 13.0, SEMIBOLD, ui.p.strong, ui).wrap())
+            .child(caption("Only enter a code from your own browser. Pairing lets it sign in as any active user in this environment until you quit scimtest.", ui).w_full().wrap())
+            .child(row().w_full().center_y().gap(10.0)
+                .child(TextInput::new(pairing).label("Code from your browser").placeholder("000 000")
+                    .width(None)
+                    .on_edit(|s: &mut Workspace| match &mut s.editor {
+                        Some(Editor::Idp { pairing, .. }) => pairing,
+                        _ => &mut s.scratch,
+                    })
+                    .on_change(|s: &mut Workspace, _| {
+                        if let Some(Editor::Idp { pairing_status, .. }) = &mut s.editor {
+                            pairing_status.clear();
+                        }
+                    })
+                    .on_submit(|s: &mut Workspace, _| s.pair_browser())
+                    .build(&ui.k).key("pairing-code").min_w(0.0).grow(1.0))
+                .child(Button::new("Pair browser").variant(ButtonVariant::Contrast)
+                    .disabled(pairing.text.trim().is_empty())
+                    .on_press(|s: &mut Workspace| s.pair_browser())
+                    .build(&ui.k).key("pair-browser")));
+        if !status.is_empty() {
+            controls = controls.child(caption(status, ui).role("status").w_full().wrap());
+        }
+        let browsers = match self.tunnel_service.paired_browsers(&environment.id) {
+            Ok(browsers) => browsers,
+            Err(error) => return controls.child(caption(error.to_string(), ui)),
+        };
+        if !browsers.is_empty() {
+            controls = controls.child(font_text("Paired browsers", 12.0, SEMIBOLD, ui.p.text, ui));
+        }
+        for browser in browsers {
+            let id = browser.id;
+            controls = controls.child(row().key(format!("paired-{id}")).w_full().center_y().justify_between()
+                .child(caption(browser.label, ui))
+                .child(Button::new("Revoke access").variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut Workspace| {
+                        let result = s.tunnel_service.revoke_browser(&id);
+                        if let Some(Editor::Idp { pairing_status, .. }) = &mut s.editor {
+                            *pairing_status = match result {
+                                Ok(()) => "Pairing revoked. Existing sessions in the app stay signed in.".into(),
+                                Err(error) => error.to_string(),
+                            };
+                        }
+                    }).build(&ui.k).key("revoke")));
+        }
+        controls
+    }
+
+    pub(super) fn idp_body(
+        &self,
+        base_url: &TextEdit,
+        trust_proxy: bool,
+        pairing: &TextEdit,
+        pairing_status: &str,
+        ui: &Ui,
+    ) -> El {
         let p = ui.p;
         let k = &ui.k;
         let snapshot = &self.tunnel_snapshot;
@@ -350,14 +437,7 @@ impl Workspace {
                         .wrap(),
                     );
                 }
-                status = status.child(
-                    caption(
-                        "Only OIDC and SAML endpoints are exposed through the tunnel.",
-                        ui,
-                    )
-                    .w_full()
-                    .wrap(),
-                );
+                status = status.child(self.pairing_controls(pairing, pairing_status, ui));
             }
             "unavailable" => {
                 status = status

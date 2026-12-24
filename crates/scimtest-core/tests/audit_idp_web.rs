@@ -393,8 +393,68 @@ fn wrap_signed_saml_response_strips_stale_assertion_signature_under_both_mode() 
     assert!(posted.xml.contains("abed@greendale.edu"));
 }
 
+fn tunnel_html(response: &Value) -> String {
+    String::from_utf8(STANDARD.decode(response["body"].as_str().unwrap()).unwrap()).unwrap()
+}
+
+async fn approve_browser(
+    server: &mut Server,
+    runtime: &Runtime,
+    environment: &str,
+    challenge: Value,
+) -> String {
+    let html = tunnel_html(&challenge);
+    assert!(!html.contains("Troy") && !html.contains("csrf_token"));
+    let code = html
+        .split_once("Pairing code\">")
+        .unwrap()
+        .1
+        .split('<')
+        .next()
+        .unwrap();
+    let id = html
+        .split_once("data-pairing=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let cookie = challenge["header"]["Set-Cookie"][0].as_str().unwrap();
+    assert!(
+        cookie.contains("Secure")
+            && cookie.contains("HttpOnly")
+            && cookie.contains("Path=/greendale/")
+    );
+    let pending = cookie.split(';').next().unwrap();
+    let poll = |credential: &str| {
+        json!({
+            "type":"request","stream_id":10,"method":"POST","path":"/greendale/oidc/greendale/authorize",
+            "header":{"X-Forwarded-For":["203.0.113.7"],"Cookie":[credential],"X-Scimtest-Pairing":[id]}
+        })
+    };
+    server.send(poll(pending));
+    assert_eq!(server.receive().await["status_code"], 202);
+    assert!(runtime.tunnel.pair_browser("city-college", code).is_err());
+    runtime.tunnel.pair_browser(environment, code).unwrap();
+    assert!(runtime.tunnel.pair_browser(environment, code).is_err());
+    server.send(poll(code));
+    assert_eq!(server.receive().await["status_code"], 410);
+    server.send(poll(pending));
+    let grant = server.receive().await;
+    assert_eq!(grant["status_code"], 204);
+    server.send(poll(pending));
+    assert_eq!(server.receive().await["status_code"], 410);
+    let cookie = grant["header"]["Set-Cookie"][0].as_str().unwrap();
+    assert!(
+        cookie.contains("Secure")
+            && cookie.contains("HttpOnly")
+            && cookie.contains("Path=/greendale/")
+    );
+    cookie.split(';').next().unwrap().to_owned()
+}
+
 #[tokio::test]
-async fn tunneled_idp_session_cookie_is_path_scoped_and_secure() {
+async fn tunneled_sign_in_requires_pairing_before_selection_and_session_reuse() {
     let mut server = Server::new(false).await;
     let temporary = tempfile::tempdir().unwrap();
     let state_file = temporary.path().join("state.db");
@@ -421,6 +481,9 @@ async fn tunneled_idp_session_cookie_is_path_scoped_and_secure() {
                 oidc_enabled: Some(true),
                 oidc_client_id: Some("greendale-client".into()),
                 oidc_redirect_uris: Some(vec![CALLBACK.into()]),
+                saml_enabled: Some(true),
+                saml_entity_id: Some("urn:greendale:sp".into()),
+                saml_acs_url: Some("https://sp.greendale.example/acs".into()),
                 ..Default::default()
             },
         })
@@ -446,18 +509,39 @@ async fn tunneled_idp_session_cookie_is_path_scoped_and_secure() {
     .await
     .unwrap();
 
-    let body = serde_urlencoded::to_string([
+    runtime
+        .identity
+        .diagnostics()
+        .update(None, Some(true), Some(true))
+        .unwrap();
+    let request = serde_urlencoded::to_string([
         ("response_type", "code"),
         ("client_id", "greendale-client"),
         ("redirect_uri", CALLBACK),
         ("scope", "openid"),
-        ("user_id", troy.id.as_str()),
+        ("state", "study-group"),
     ])
     .unwrap();
+    let par = runtime.identity.protocols().store_par(
+        &env.id,
+        "greendale-client",
+        serde_urlencoded::from_str(&request).unwrap(),
+    );
     server.send(json!({
         "type":"request","stream_id":6,"method":"GET",
-        "path":format!("/greendale/oidc/greendale/authorize?{body}"),
+        "path":format!("/greendale/oidc/greendale/authorize?client_id=greendale-client&request_uri={}",par.request_uri),
         "header":{"X-Forwarded-For":["203.0.113.7"]}
+    }));
+    let challenge = server.receive().await;
+    let html = tunnel_html(&challenge);
+    assert_eq!(hidden_input_value(&html, "state"), "study-group");
+    assert!(!html.contains(&par.request_uri));
+    let paired = approve_browser(&mut server, &runtime, &env.id, challenge).await;
+    server.send(json!({
+        "type":"request","stream_id":6,"method":"POST",
+        "path":"/greendale/oidc/greendale/authorize",
+        "header":{"X-Forwarded-For":["203.0.113.7"],"Cookie":[paired],"Content-Type":["application/x-www-form-urlencoded"]},
+        "body":STANDARD.encode(&request)
     }));
     let page = server.receive().await;
     assert_eq!(page["status_code"], 200);
@@ -465,7 +549,7 @@ async fn tunneled_idp_session_cookie_is_path_scoped_and_secure() {
     assert!(csrf_cookie.contains("Path=/greendale/") && csrf_cookie.contains("; Secure"));
     let html = String::from_utf8(STANDARD.decode(page["body"].as_str().unwrap()).unwrap()).unwrap();
     let csrf = hidden_input_value(&html, "csrf_token");
-    let body = format!("{body}&csrf_token={csrf}");
+    let body = format!("{request}&user_id={}&csrf_token={csrf}", troy.id);
     server.send(json!({
         "type": "request",
         "stream_id": 7,
@@ -473,7 +557,7 @@ async fn tunneled_idp_session_cookie_is_path_scoped_and_secure() {
         "path": "/greendale/oidc/greendale/authorize",
         "header": {
             "X-Forwarded-For": ["203.0.113.7"],
-            "Cookie": [csrf_cookie.split(';').next().unwrap()],
+            "Cookie": [format!("{paired}; {}",csrf_cookie.split(';').next().unwrap())],
             "Content-Type": ["application/x-www-form-urlencoded"]
         },
         "body": STANDARD.encode(body.as_bytes())
@@ -485,6 +569,66 @@ async fn tunneled_idp_session_cookie_is_path_scoped_and_secure() {
     assert!(set_cookie.contains("; Secure"), "{set_cookie}");
 
     let cookie_pair = set_cookie.split(';').next().unwrap().to_owned();
+    // The same browser can use both protocols in this environment. Revoking
+    // must reject a previously rendered chooser and a remembered OIDC session.
+    let saml = |cookie: &str, form: &str| {
+        json!({
+            "type":"request","stream_id":11,"method":"POST","path":"/greendale/saml/greendale/sso",
+            "header":{"X-Forwarded-For":["203.0.113.7"],"Cookie":[cookie],"Content-Type":["application/x-www-form-urlencoded"]},
+            "body":STANDARD.encode(form)
+        })
+    };
+    server.send(saml("", "RelayState=study-group"));
+    let challenge = tunnel_html(&server.receive().await);
+    assert!(challenge.contains("Pair this browser") && !challenge.contains("Troy"));
+    assert_eq!(hidden_input_value(&challenge, "RelayState"), "study-group");
+    server.send(saml(&paired, "RelayState=study-group"));
+    let chooser = server.receive().await;
+    let html = tunnel_html(&chooser);
+    assert!(html.contains("Troy Barnes"));
+    let csrf = hidden_input_value(&html, "csrf_token");
+    let binding = chooser["header"]["Set-Cookie"][0]
+        .as_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let silent = |cookie: &str| {
+        json!({
+            "type":"request","stream_id":12,"method":"GET",
+            "path":format!("/greendale/oidc/greendale/authorize?{request}&prompt=none"),
+            "header":{"X-Forwarded-For":["203.0.113.7"],"Cookie":[cookie]}
+        })
+    };
+    let cookies = format!("{paired}; {cookie_pair}");
+    server.send(silent(&cookies));
+    assert!(
+        server.receive().await["header"]["Location"][0]
+            .as_str()
+            .unwrap()
+            .contains("code=")
+    );
+    let traffic =
+        serde_json::to_string(&runtime.identity.diagnostics().snapshot().unwrap()).unwrap();
+    assert!(traffic.contains(&cookie_pair));
+    assert!(!traffic.contains(&paired) && !traffic.contains("Pairing code"));
+    let browsers = runtime.tunnel.paired_browsers(&env.id).unwrap();
+    assert_eq!(browsers.len(), 1);
+    runtime.tunnel.revoke_browser(&browsers[0].id).unwrap();
+    server.send(silent(&cookies));
+    assert!(
+        server.receive().await["header"]["Location"][0]
+            .as_str()
+            .unwrap()
+            .contains("error=login_required")
+    );
+    server.send(saml(
+        &format!("{paired}; {binding}"),
+        &format!("csrf_token={csrf}&user_id={}", troy.id),
+    ));
+    let denied = server.receive().await;
+    assert_eq!(denied["status_code"], 403);
+    assert!(tunnel_html(&denied).contains("Browser pairing required"));
     let code = url::Url::parse(response["header"]["Location"][0].as_str().unwrap())
         .unwrap()
         .query_pairs()

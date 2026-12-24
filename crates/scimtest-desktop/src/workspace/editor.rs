@@ -243,7 +243,9 @@ impl Workspace {
             Editor::Idp {
                 base_url,
                 trust_proxy,
-            } => body.child(self.idp_body(base_url, *trust_proxy, ui)),
+                pairing,
+                pairing_status,
+            } => body.child(self.idp_body(base_url, *trust_proxy, pairing, pairing_status, ui)),
             Editor::ConfirmTool { action } => body.child(paragraph(
                 "tool-question",
                 match *action {

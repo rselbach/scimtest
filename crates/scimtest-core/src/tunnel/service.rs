@@ -1,6 +1,7 @@
 use super::{
-    Enrollment,
+    Enrollment, PairedBrowser, Poll,
     client::{Client, Event, Registration},
+    pairing::Pairings,
 };
 use crate::{Error, Store};
 use serde::Serialize;
@@ -143,6 +144,7 @@ struct Inner {
 }
 #[derive(Default)]
 struct State {
+    pairings: Pairings,
     snapshot: Snapshot,
     authorization_url: String,
     generation: u64,
@@ -192,6 +194,45 @@ impl Service {
         self.0
             .revision
             .send_modify(|value| *value = value.wrapping_add(1));
+    }
+    pub(crate) fn begin_pairing(
+        &self,
+        environment: &crate::model::Environment,
+        agent: &str,
+    ) -> Result<(String, String), Error> {
+        let mut state = self.state()?;
+        if !state.snapshot.connected {
+            return Err(Error::Conflict("Tunnel disconnected".into()));
+        }
+        state
+            .pairings
+            .begin(&environment.id, &environment.slug, agent)
+    }
+    pub fn pair_browser(&self, environment: &str, code: &str) -> Result<(), Error> {
+        self.state()?.pairings.approve(environment, code)
+    }
+    pub(crate) fn poll_pairing(
+        &self,
+        slug: &str,
+        secret: &str,
+        cancel: bool,
+    ) -> Result<Poll, Error> {
+        let result = self.state()?.pairings.poll(slug, secret, cancel);
+        if matches!(result, Poll::Granted(_)) {
+            self.changed();
+        }
+        Ok(result)
+    }
+    pub(crate) fn browser_paired(&self, environment: &str, token: &str) -> Result<bool, Error> {
+        Ok(self.state()?.pairings.allows(environment, token))
+    }
+    pub fn paired_browsers(&self, environment: &str) -> Result<Vec<PairedBrowser>, Error> {
+        Ok(self.state()?.pairings.list(environment))
+    }
+    pub fn revoke_browser(&self, id: &str) -> Result<(), Error> {
+        self.state()?.pairings.revoke(id);
+        self.changed();
+        Ok(())
     }
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.0.revision.subscribe()
@@ -357,6 +398,11 @@ impl Service {
         if state.generation != generation || state.closing {
             return Ok(());
         }
+        if state.snapshot.public_url.as_ref() != Some(&url)
+            || state.snapshot.github_user_id != registration.github_user_id
+        {
+            state.pairings = Pairings::default();
+        }
         state.snapshot.connected = true;
         state.snapshot.starting = false;
         state.snapshot.retry_available = false;
@@ -395,6 +441,7 @@ impl Service {
             return;
         }
         state.worker.take();
+        state.pairings = Pairings::default();
         state.snapshot.connected = false;
         state.snapshot.starting = false;
         state.snapshot.public_url = None;
@@ -432,6 +479,7 @@ impl Service {
             }
             state.generation = state.generation.wrapping_add(1);
             let worker = state.worker.take();
+            state.pairings = Pairings::default();
             state.snapshot = Snapshot {
                 supported: service.0.config.is_some(),
                 ..Default::default()
@@ -452,6 +500,7 @@ impl Service {
             let mut state = self.state()?;
             state.closing = true;
             state.generation = state.generation.wrapping_add(1);
+            state.pairings = Pairings::default();
             state.snapshot.connected = false;
             state.snapshot.starting = false;
             state.snapshot.retry_available = false;

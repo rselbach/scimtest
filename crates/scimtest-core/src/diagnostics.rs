@@ -370,7 +370,18 @@ fn write_headers(output: &mut String, headers: &HeaderMap, secrets: bool) {
     for name in names {
         for value in headers.get_all(name) {
             let value = value.to_str().unwrap_or("[binary header]");
-            let value = if !secrets
+            // Desktop pairing credentials are independent of the protocol under test.
+            let value = if secrets && name == "cookie" {
+                value
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|part| {
+                        !part.starts_with("scimtest_pair_")
+                            && !part.starts_with("scimtest_pending_")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            } else if !secrets
                 && [
                     "authorization",
                     "proxy-authorization",

@@ -131,6 +131,8 @@ pub enum Editor {
         domain: TextEdit,
     },
     Idp {
+        pairing: TextEdit,
+        pairing_status: String,
         base_url: TextEdit,
         trust_proxy: bool,
     },
@@ -1408,6 +1410,7 @@ impl Workspace {
             Some(Editor::Idp {
                 base_url,
                 trust_proxy,
+                ..
             }) => {
                 let base_url = base_url.text.clone();
                 let trust_proxy = *trust_proxy;
