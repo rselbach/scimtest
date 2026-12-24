@@ -18,7 +18,7 @@ mod sessions;
 pub use playground::{PlaygroundInput, playground};
 pub use saml::SamlAuthorization;
 pub use saml_logout::SamlLogout;
-mod tokens;
+pub(crate) mod tokens;
 pub use sessions::Logout;
 use sessions::LogoutConfirmToken;
 
@@ -98,12 +98,14 @@ struct Inner {
     runtime: Option<tokio::runtime::Handle>,
 }
 #[derive(Default)]
-struct Memory {
+pub(crate) struct Memory {
     ended: Option<tokio::sync::mpsc::UnboundedSender<Session>>,
     revision: Option<tokio::sync::watch::Sender<u64>>,
     logout_results: HashMap<String, Vec<Value>>,
     codes: HashMap<String, Grant>,
     access: HashMap<String, Access>,
+    revoked_jtis: HashMap<String, DateTime<Utc>>,
+    chooser_csrf: HashMap<String, chooser::ChooserCsrfToken>,
     refresh: HashMap<String, Refresh>,
     sessions: HashMap<String, Session>,
     logout_confirm_tokens: HashMap<String, LogoutConfirmToken>,
@@ -129,6 +131,7 @@ struct Grant {
     authn: Authn,
     session: String,
     grant_id: String,
+    dpop_jkt: Option<String>,
     expires: DateTime<Utc>,
     faults: Faults,
 }
@@ -151,6 +154,10 @@ impl Authn {
 }
 #[derive(Clone)]
 struct Access {
+    jti: String,
+    dpop_jkt: Option<String>,
+    act: Option<Value>,
+    subject: String,
     grant: Grant,
     issued: DateTime<Utc>,
     expires: DateTime<Utc>,
@@ -276,9 +283,10 @@ impl Identity {
         }
         let mut memory = self.memory()?;
         memory.codes.retain(|_, grant| grant.environment != id);
+        memory.revoke_access(|_, access| access.grant.environment == id);
         memory
-            .access
-            .retain(|_, access| access.grant.environment != id);
+            .chooser_csrf
+            .retain(|_, token| token.environment != id);
         memory
             .refresh
             .retain(|_, refresh| refresh.grant.environment != id);
@@ -327,7 +335,21 @@ impl Memory {
             map.remove(&oldest_key);
         }
     }
+    fn revoke_access(&mut self, matches: impl Fn(&str, &Access) -> bool) {
+        self.access.retain(|value, access| {
+            if !matches(value, access) {
+                return true;
+            }
+            if !access.jti.is_empty() {
+                Self::evict_oldest(&mut self.revoked_jtis, 4000, |expiry| *expiry);
+                self.revoked_jtis.insert(access.jti.clone(), access.expires);
+            }
+            false
+        });
+    }
     fn prune(&mut self, now: DateTime<Utc>) {
+        self.revoked_jtis.retain(|_, expiry| *expiry > now);
+        self.chooser_csrf.retain(|_, token| token.expires_at > now);
         self.codes.retain(|_, value| value.expires > now);
         self.access.retain(|_, value| value.expires > now);
         self.refresh.retain(|_, value| value.expires > now);

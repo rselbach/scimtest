@@ -258,18 +258,7 @@ impl LdapService {
         // Map user_id -> DN and group memberships
         let mut user_dn_by_id = std::collections::HashMap::new();
         for user in dir.users.iter().filter(|u| !u.deleted) {
-            let uid = if !user.fields.username.trim().is_empty() {
-                user.fields.username.trim().to_owned()
-            } else {
-                user.fields
-                    .email
-                    .split('@')
-                    .next()
-                    .unwrap_or(&user.id)
-                    .to_owned()
-            };
-            let dn = format!("uid={},ou=users,{base_dn}", escape_dn(&uid));
-            user_dn_by_id.insert(user.id.clone(), (uid, dn));
+            user_dn_by_id.insert(user.id.clone(), user_identity(user, &base_dn));
         }
 
         let mut group_dns_for_user: std::collections::HashMap<String, Vec<String>> =
@@ -376,6 +365,19 @@ impl LdapService {
     }
 }
 
+fn user_identity(user: &crate::model::User, base_dn: &str) -> (String, String) {
+    let username = user.fields.username.trim();
+    let uid = if username.is_empty() {
+        user.fields.email.split('@').next().unwrap_or(&user.id)
+    } else {
+        username
+    };
+    (
+        uid.to_owned(),
+        format!("uid={},ou=users,{base_dn}", escape_dn(uid)),
+    )
+}
+
 fn escape_dn(raw: &str) -> String {
     raw.replace('\\', "\\\\")
         .replace(',', "\\,")
@@ -421,43 +423,38 @@ async fn handle_connection(
             match op_tag {
                 // BindRequest (APPLICATION 0)
                 0x60 => {
-                    let (dn, pwd) = parse_bind_request(op_body);
-                    let ok = if dn.is_empty() {
-                        // Anonymous bind always allowed for read-only testing
-                        bound_dn.clear();
-                        true
-                    } else if !bind_password.is_empty() {
-                        if pwd == bind_password {
-                            bound_dn = dn.clone();
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        // No bind password configured: accept admin DN or any active user DN/email
-                        let valid_user = store.directory(&env_id).ok().is_some_and(|dir| {
-                            dn.eq_ignore_ascii_case(&admin_dn)
-                                || dir.users.iter().any(|u| {
-                                    !u.deleted
-                                        && u.fields.active
-                                        && (u.fields.email.eq_ignore_ascii_case(&dn)
-                                            || dn.to_ascii_lowercase().contains(&format!(
-                                                "uid={}",
-                                                u.fields.username.to_ascii_lowercase()
-                                            )))
+                    bound_dn.clear();
+                    let bind = parse_bind_request(op_body);
+                    let (dn, pwd) = bind.unwrap_or_default();
+                    let (code, diag) = if bind.is_none() {
+                        (2, "Malformed bind")
+                    } else if dn.is_empty() && pwd.is_empty() {
+                        (0, "")
+                    } else if !dn.is_empty() && bind_password.is_empty() {
+                        (
+                            49,
+                            "Bind password must be configured for authenticated binds",
+                        )
+                    } else if !dn.is_empty()
+                        && crate::oidc::constant_equal(pwd, &bind_password)
+                        && (dn.eq_ignore_ascii_case(&admin_dn)
+                            || store.directory(&env_id).is_ok_and(|dir| {
+                                dir.users.iter().any(|user| {
+                                    !user.deleted
+                                        && user.fields.active
+                                        && (dn.eq_ignore_ascii_case(&user.fields.email)
+                                            || dn.eq_ignore_ascii_case(
+                                                &user_identity(user, &base_dn).1,
+                                            ))
                                 })
-                        });
-                        if valid_user {
-                            bound_dn = dn.clone();
-                        }
-                        valid_user
-                    };
-                    let (code, diag) = if ok {
-                        (0u8, "")
+                            }))
+                    {
+                        bound_dn.push_str(dn);
+                        (0, "")
                     } else {
-                        (49u8, "Invalid credentials")
+                        (49, "Invalid credentials")
                     };
-                    service.log_query("BIND", &dn, "", 0, code);
+                    service.log_query("BIND", dn, "", 0, code);
                     let resp = encode_ldap_result(msg_id, 0x61, code, "", diag);
                     stream.write_all(&resp).await?;
                 }
@@ -468,10 +465,20 @@ async fn handle_connection(
                 }
                 // SearchRequest (APPLICATION 3)
                 0x63 => {
-                    let Some(req) = parse_search_request(op_body) else {
-                        let resp = encode_ldap_result(msg_id, 0x65, 2, "", "Malformed search");
-                        stream.write_all(&resp).await?;
-                        continue;
+                    let req = match parse_search_request(op_body) {
+                        Ok(req) => req,
+                        Err(err) => {
+                            let (code, diag) = match err {
+                                FilterError::TooComplex => {
+                                    (53, "LDAP filter exceeds maximum complexity")
+                                }
+                                FilterError::Malformed => (2, "Malformed search"),
+                            };
+                            stream
+                                .write_all(&encode_ldap_result(msg_id, 0x65, code, "", diag))
+                                .await?;
+                            continue;
+                        }
                     };
                     let filter_str = req.filter.describe();
                     let matched: Vec<LdapEntry> = if req.base_dn.is_empty() && req.scope == 0 {
@@ -577,7 +584,7 @@ fn extract_ber_element(data: &[u8]) -> Option<(&[u8], usize)> {
         return None;
     }
     let (len, header_len) = decode_ber_length(&data[1..])?;
-    let total = 1 + header_len + len;
+    let total = 1usize.checked_add(header_len)?.checked_add(len)?;
     if data.len() < total {
         return None;
     }
@@ -603,8 +610,8 @@ fn decode_ber_length(data: &[u8]) -> Option<(usize, usize)> {
 fn decode_ber_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let tag = *data.first()?;
     let (len, hdr) = decode_ber_length(&data[1..])?;
-    let start = 1 + hdr;
-    let end = start + len;
+    let start = 1usize.checked_add(hdr)?;
+    let end = start.checked_add(len)?;
     if data.len() < end {
         return None;
     }
@@ -633,19 +640,20 @@ fn parse_ldap_message(raw: &[u8]) -> Result<(i64, u8, &[u8]), ()> {
     Ok((msg_id, op_tag, op_body))
 }
 
-fn parse_bind_request(body: &[u8]) -> (String, String) {
-    let Some((_, _, rest)) = decode_ber_tlv(body) else {
-        return (String::new(), String::new());
-    }; // version
-    let Some((_, dn_bytes, rest)) = decode_ber_tlv(rest) else {
-        return (String::new(), String::new());
+fn parse_bind_request(body: &[u8]) -> Option<(&str, &str)> {
+    let (0x02, [3], rest) = decode_ber_tlv(body)? else {
+        return None;
     };
-    let dn = String::from_utf8_lossy(dn_bytes).into_owned();
-    let pwd = decode_ber_tlv(rest)
-        .filter(|(tag, _, _)| *tag == 0x80)
-        .map(|(_, bytes, _)| String::from_utf8_lossy(bytes).into_owned())
-        .unwrap_or_default();
-    (dn, pwd)
+    let (0x04, dn, rest) = decode_ber_tlv(rest)? else {
+        return None;
+    };
+    let (0x80, password, []) = decode_ber_tlv(rest)? else {
+        return None;
+    };
+    Some((
+        std::str::from_utf8(dn).ok()?,
+        std::str::from_utf8(password).ok()?,
+    ))
 }
 
 fn parse_extended_oid(body: &[u8]) -> Option<String> {
@@ -670,13 +678,11 @@ enum LdapFilter {
         any: Vec<String>,
         final_part: Option<String>,
     },
-    MatchAll,
 }
 
 impl LdapFilter {
     fn matches(&self, entry: &LdapEntry) -> bool {
         match self {
-            Self::MatchAll => true,
             Self::And(subs) => subs.iter().all(|f| f.matches(entry)),
             Self::Or(subs) => subs.iter().any(|f| f.matches(entry)),
             Self::Not(inner) => !inner.matches(entry),
@@ -717,7 +723,6 @@ impl LdapFilter {
 
     fn describe(&self) -> String {
         match self {
-            Self::MatchAll => "(objectClass=*)".into(),
             Self::And(subs) => {
                 format!("(&{})", subs.iter().map(Self::describe).collect::<String>())
             }
@@ -747,25 +752,48 @@ struct SearchReq {
     attrs: Vec<String>,
 }
 
-fn parse_search_request(body: &[u8]) -> Option<SearchReq> {
-    let (_, base_bytes, rest) = decode_ber_tlv(body)?;
-    let base_dn = String::from_utf8_lossy(base_bytes).into_owned();
-    let (_, scope_bytes, rest) = decode_ber_tlv(rest)?;
-    let scope = scope_bytes.first().copied().unwrap_or(2);
-    let (_, _, rest) = decode_ber_tlv(rest)?; // derefAliases
-    let (_, _, rest) = decode_ber_tlv(rest)?; // sizeLimit
-    let (_, _, rest) = decode_ber_tlv(rest)?; // timeLimit
-    let (_, _, rest) = decode_ber_tlv(rest)?; // typesOnly
-    let (ftag, fbody, rest) = decode_ber_tlv(rest)?;
-    let filter = parse_filter(ftag, fbody);
-    let mut attrs = Vec::new();
-    if let Some((0x30, mut attr_list, _)) = decode_ber_tlv(rest) {
-        while let Some((_, a_bytes, next)) = decode_ber_tlv(attr_list) {
-            attrs.push(String::from_utf8_lossy(a_bytes).into_owned());
-            attr_list = next;
-        }
+const MAX_FILTER_DEPTH: usize = 32;
+const MAX_FILTER_NODES: usize = 256;
+
+#[derive(Debug)]
+enum FilterError {
+    TooComplex,
+    Malformed,
+}
+
+fn take_tlv<'a>(input: &mut &'a [u8], expected: u8) -> Result<&'a [u8], FilterError> {
+    let (tag, body, rest) = decode_ber_tlv(input).ok_or(FilterError::Malformed)?;
+    if tag != expected {
+        return Err(FilterError::Malformed);
     }
-    Some(SearchReq {
+    *input = rest;
+    Ok(body)
+}
+
+fn ldap_text(bytes: &[u8]) -> Result<String, FilterError> {
+    String::from_utf8(bytes.to_vec()).map_err(|_| FilterError::Malformed)
+}
+
+fn parse_search_request(mut body: &[u8]) -> Result<SearchReq, FilterError> {
+    let base_dn = ldap_text(take_tlv(&mut body, 0x04)?)?;
+    let &[scope @ 0..=2] = take_tlv(&mut body, 0x0a)? else {
+        return Err(FilterError::Malformed);
+    };
+    take_tlv(&mut body, 0x0a)?; // derefAliases
+    take_tlv(&mut body, 0x02)?; // sizeLimit
+    take_tlv(&mut body, 0x02)?; // timeLimit
+    take_tlv(&mut body, 0x01)?; // typesOnly
+    let (tag, bytes, mut rest) = decode_ber_tlv(body).ok_or(FilterError::Malformed)?;
+    let filter = parse_filter(tag, bytes, 1, &mut 0)?;
+    let mut list = take_tlv(&mut rest, 0x30)?;
+    if !rest.is_empty() {
+        return Err(FilterError::Malformed);
+    }
+    let mut attrs = Vec::new();
+    while !list.is_empty() {
+        attrs.push(ldap_text(take_tlv(&mut list, 0x04)?)?);
+    }
+    Ok(SearchReq {
         base_dn,
         scope,
         filter,
@@ -773,15 +801,33 @@ fn parse_search_request(body: &[u8]) -> Option<SearchReq> {
     })
 }
 
-fn parse_filter(tag: u8, body: &[u8]) -> LdapFilter {
-    match tag {
-        // AND / OR
+fn parse_filter(
+    tag: u8,
+    mut body: &[u8],
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<LdapFilter, FilterError> {
+    use FilterError::{Malformed, TooComplex};
+    if depth > MAX_FILTER_DEPTH || *nodes >= MAX_FILTER_NODES {
+        return Err(TooComplex);
+    }
+    *nodes += 1;
+    if body.is_empty() {
+        return Err(Malformed);
+    }
+    let attribute = |bytes: &[u8]| {
+        if bytes.is_empty() {
+            return Err(Malformed);
+        }
+        ldap_text(bytes)
+    };
+    let filter = match tag {
         0xA0 | 0xA1 => {
             let mut items = Vec::new();
-            let mut rem = body;
-            while let Some((t, b, next)) = decode_ber_tlv(rem) {
-                items.push(parse_filter(t, b));
-                rem = next;
+            while !body.is_empty() {
+                let (tag, child, rest) = decode_ber_tlv(body).ok_or(Malformed)?;
+                items.push(parse_filter(tag, child, depth + 1, nodes)?);
+                body = rest;
             }
             if tag == 0xA0 {
                 LdapFilter::And(items)
@@ -789,78 +835,54 @@ fn parse_filter(tag: u8, body: &[u8]) -> LdapFilter {
                 LdapFilter::Or(items)
             }
         }
-        // NOT
         0xA2 => {
-            if let Some((t, b, _)) = decode_ber_tlv(body) {
-                LdapFilter::Not(Box::new(parse_filter(t, b)))
-            } else {
-                LdapFilter::MatchAll
-            }
+            let (tag, child, rest) = decode_ber_tlv(body).ok_or(Malformed)?;
+            body = rest;
+            LdapFilter::Not(Box::new(parse_filter(tag, child, depth + 1, nodes)?))
         }
-        // equalityMatch
-        0xA3 => {
-            if let Some((_, a, rest)) = decode_ber_tlv(body)
-                && let Some((_, v, _)) = decode_ber_tlv(rest)
-            {
-                LdapFilter::Eq(
-                    String::from_utf8_lossy(a).into_owned(),
-                    String::from_utf8_lossy(v).into_owned(),
-                )
-            } else {
-                LdapFilter::MatchAll
-            }
-        }
-        // substrings
+        0xA3 => LdapFilter::Eq(
+            attribute(take_tlv(&mut body, 0x04)?)?,
+            ldap_text(take_tlv(&mut body, 0x04)?)?,
+        ),
         0xA4 => {
-            if let Some((_, a, rest)) = decode_ber_tlv(body)
-                && let Some((_, mut seq, _)) = decode_ber_tlv(rest)
-            {
-                let mut initial = None;
-                let mut any = Vec::new();
-                let mut final_part = None;
-                while let Some((st, sb, next)) = decode_ber_tlv(seq) {
-                    let s = String::from_utf8_lossy(sb).into_owned();
-                    match st {
-                        0x80 => initial = Some(s),
-                        0x81 => any.push(s),
-                        0x82 => final_part = Some(s),
-                        _ => {}
-                    }
-                    seq = next;
+            let attr = attribute(take_tlv(&mut body, 0x04)?)?;
+            let mut seq = take_tlv(&mut body, 0x30)?;
+            if seq.is_empty() {
+                return Err(Malformed);
+            }
+            let mut initial = None;
+            let mut any = Vec::new();
+            let mut final_part = None;
+            while !seq.is_empty() {
+                let (part, bytes, rest) = decode_ber_tlv(seq).ok_or(Malformed)?;
+                let value = ldap_text(bytes)?;
+                match part {
+                    0x80 if initial.is_none() && any.is_empty() => initial = Some(value),
+                    0x81 => any.push(value),
+                    0x82 if rest.is_empty() => final_part = Some(value),
+                    _ => return Err(Malformed),
                 }
-                LdapFilter::Substrings {
-                    attr: String::from_utf8_lossy(a).into_owned(),
-                    initial,
-                    any,
-                    final_part,
-                }
-            } else {
-                LdapFilter::MatchAll
+                seq = rest;
+            }
+            LdapFilter::Substrings {
+                attr,
+                initial,
+                any,
+                final_part,
             }
         }
-        // present
-        0x87 => LdapFilter::Present(String::from_utf8_lossy(body).into_owned()),
-        // extensibleMatch (e.g. memberOf:1.2.840.113556.1.4.1941:=cn=...)
-        0xA9 => {
-            let mut attr = String::new();
-            let mut val = String::new();
-            let mut rem = body;
-            while let Some((t, b, next)) = decode_ber_tlv(rem) {
-                match t {
-                    0x82 => attr = String::from_utf8_lossy(b).into_owned(),
-                    0x83 => val = String::from_utf8_lossy(b).into_owned(),
-                    _ => {}
-                }
-                rem = next;
-            }
-            if !attr.is_empty() && !val.is_empty() {
-                LdapFilter::Eq(attr, val)
-            } else {
-                LdapFilter::MatchAll
-            }
-        }
-        _ => LdapFilter::MatchAll,
+        0x87 => return Ok(LdapFilter::Present(attribute(body)?)),
+        // Only the default equality rule is implemented.
+        0xA9 => LdapFilter::Eq(
+            attribute(take_tlv(&mut body, 0x82)?)?,
+            ldap_text(take_tlv(&mut body, 0x83)?)?,
+        ),
+        _ => return Err(Malformed),
+    };
+    if !body.is_empty() {
+        return Err(Malformed);
     }
+    Ok(filter)
 }
 
 fn encode_ber_tlv(tag: u8, payload: &[u8]) -> Vec<u8> {
@@ -980,5 +1002,108 @@ pub mod client_wire {
         body.extend_from_slice(&encode_ber_tlv(0xA3, &eq));
         body.extend_from_slice(&encode_ber_tlv(0x30, &[])); // all attrs
         encode_ldap_message(msg_id, &encode_ber_tlv(0x63, &body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{EnvironmentInput, UserInput};
+
+    async fn result(stream: &mut TcpStream, request: &[u8]) -> u8 {
+        stream.write_all(request).await.unwrap();
+        let mut buf = Vec::new();
+        while extract_ber_element(&buf).is_none() {
+            assert_ne!(stream.read_buf(&mut buf).await.unwrap(), 0);
+        }
+        let (_, _, body) = parse_ldap_message(&buf).unwrap();
+        let (tag, bytes, _) = decode_ber_tlv(body).unwrap();
+        assert_eq!(tag, 0x0a);
+        bytes[0]
+    }
+
+    #[tokio::test]
+    async fn bind_requires_an_exact_identity_and_search_limits_are_enforced_on_the_wire() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db")).unwrap();
+        let env = store
+            .create_environment(EnvironmentInput {
+                name: "Greendale".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .create_user(
+                &env.id,
+                UserInput {
+                    given_name: "Troy".into(),
+                    family_name: "Barnes".into(),
+                    username: "troy".into(),
+                    email: "troy@greendale.edu".into(),
+                    active: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ldap = LdapService::new();
+        let start = |password: &str| {
+            ldap.start(
+                store.clone(),
+                env.id.clone(),
+                0,
+                password.into(),
+                &tokio::runtime::Handle::current(),
+            )
+            .unwrap()
+        };
+        let status = start("");
+        let mut tcp = TcpStream::connect(("127.0.0.1", status.port))
+            .await
+            .unwrap();
+        for (dn, pwd, expected) in [
+            (status.bind_dn.as_str(), "", 49),
+            ("", "troy", 49),
+            ("", "", 0),
+        ] {
+            assert_eq!(
+                result(&mut tcp, &client_wire::bind_request(1, dn, pwd)).await,
+                expected
+            );
+        }
+        let status = start("greendale");
+        let mut tcp = TcpStream::connect(("127.0.0.1", status.port))
+            .await
+            .unwrap();
+        let user = format!("UID=TROY,ou=users,{}", status.base_dn);
+        for (dn, expected) in [
+            (status.bind_dn.as_str(), 0),
+            ("ou=x,uid=troy,dc=evil", 49),
+            (&user, 0),
+            ("Troy@greendale.edu", 0),
+        ] {
+            assert_eq!(
+                result(&mut tcp, &client_wire::bind_request(1, dn, "greendale")).await,
+                expected
+            );
+        }
+        let present = encode_ber_tlv(0x87, b"uid");
+        let nested = (0..200).fold(present.clone(), |inner, _| encode_ber_tlv(0xa2, &inner));
+        for (filter, expected) in [
+            (nested, 53),
+            (encode_ber_tlv(0xa0, &present.repeat(256)), 53),
+            (encode_ber_tlv(0x89, b"uid"), 2),
+            (encode_ber_tlv(0xa2, &present.repeat(2)), 2),
+            (encode_ber_tlv(0xa3, &[4, 6, 1]), 2),
+        ] {
+            let mut body = encode_ber_tlv(4, status.base_dn.as_bytes());
+            for tag in [10, 10, 2, 2, 1] {
+                body.extend(encode_ber_tlv(tag, &[0]));
+            }
+            body.extend(filter);
+            body.extend(encode_ber_tlv(0x30, &[]));
+            let request = encode_ldap_message(2, &encode_ber_tlv(0x63, &body));
+            assert_eq!(result(&mut tcp, &request).await, expected);
+        }
+        ldap.stop();
     }
 }

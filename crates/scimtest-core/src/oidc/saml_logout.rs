@@ -167,12 +167,12 @@ impl Identity {
             saml::unique_raw_query_value(raw_query, "RelayState", false)?;
         }
         let message = saml::read_logout(values, post)?;
-        let signed = message.verify_sender(environment, raw_query)?;
+        message.verify_sender(environment, raw_query)?;
         let endpoint = format!("{base}/saml/{slug}/slo");
         let id = &environment.id;
         let now = Utc::now();
+        message.check(&endpoint, now)?;
         if message.response {
-            message.check(&endpoint, signed, now)?;
             let status = message.status()?;
             let mut memory = self.memory()?;
             let result = memory.saml_logouts.get_mut(id).into_iter().flatten().find(|entry| entry["request_id"] == message.in_response_to && entry["outcome"] == "pending")
@@ -223,10 +223,7 @@ impl Identity {
             .filter(|session| session.environment == *id && !session.saml_index.is_empty())
             .cloned()
             .collect::<Vec<_>>();
-        let (targets, status) = match message.check(&endpoint, signed, now) {
-            Err(error) => (Vec::new(), LogoutStatus::requester(error.to_string())),
-            Ok(()) => match_sessions(&sessions, &message, cookie),
-        };
+        let (targets, status) = match_sessions(&sessions, &message, cookie);
         let clear_cookie = targets.iter().any(|session| session.id == cookie);
         let users = targets
             .iter()

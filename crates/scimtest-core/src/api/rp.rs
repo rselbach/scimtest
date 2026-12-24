@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
 use axum::{
     Form, Router,
@@ -14,6 +14,8 @@ use serde_json::Value;
 use super::ApiState;
 use crate::{
     Error,
+    assurance::guarded_endpoint,
+    lab::{ArtifactKind, TrustContext, VerificationState, inspect},
     rp::{ExternalIdp, RpCapture, dissect_captured_artifact, sp_metadata_xml},
 };
 
@@ -148,13 +150,12 @@ async fn oidc_callback(
     };
 
     // Exchange code at external IdP token endpoint
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-    {
-        Ok(c) => c,
-        Err(err) => return html_receipt("HTTP client error", &err.to_string(), false),
+    let (client, endpoint) = match guarded_endpoint(&idp.oidc_token_endpoint, true).await {
+        Ok(endpoint) => endpoint,
+        Err(err) => {
+            record_error_capture(&state, &idp, "OIDC", &err.to_string());
+            return html_receipt("Token Exchange Failed", &err.to_string(), false);
+        }
     };
 
     let mut form: Vec<(&str, String)> = vec![
@@ -170,12 +171,7 @@ async fn oidc_callback(
         form.push(("code_verifier", flow.pkce_verifier.clone()));
     }
 
-    let token_resp = match client
-        .post(idp.oidc_token_endpoint.trim())
-        .form(&form)
-        .send()
-        .await
-    {
+    let token_resp = match client.post(endpoint).form(&form).send().await {
         Ok(r) => r,
         Err(err) => {
             let msg = format!("Token exchange request failed: {err}");
@@ -213,9 +209,11 @@ async fn oidc_callback(
         .to_owned();
 
     // Optionally fetch JWKS for local signature verification
-    let fetched_jwks = if !idp.oidc_jwks_uri.trim().is_empty() {
+    let fetched_jwks = if !idp.oidc_jwks_uri.trim().is_empty()
+        && let Ok((client, url)) = guarded_endpoint(&idp.oidc_jwks_uri, true).await
+    {
         client
-            .get(idp.oidc_jwks_uri.trim())
+            .get(url)
             .send()
             .await
             .ok()
@@ -223,20 +221,17 @@ async fn oidc_callback(
     } else {
         None
     };
-    let jwks_text = match fetched_jwks {
-        Some(r) => r.text().await.ok(),
+    let jwks = match fetched_jwks {
+        Some(r) => r.json::<Value>().await.ok(),
         None => None,
     };
 
     // Optionally fetch UserInfo
-    let userinfo_json = if !idp.oidc_userinfo_endpoint.trim().is_empty() && !access_token.is_empty()
+    let userinfo_json = if !idp.oidc_userinfo_endpoint.trim().is_empty()
+        && !access_token.is_empty()
+        && let Ok((client, url)) = guarded_endpoint(&idp.oidc_userinfo_endpoint, true).await
     {
-        match client
-            .get(idp.oidc_userinfo_endpoint.trim())
-            .bearer_auth(&access_token)
-            .send()
-            .await
-        {
+        match client.get(url).bearer_auth(&access_token).send().await {
             Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
             _ => String::new(),
         }
@@ -252,14 +247,89 @@ async fn oidc_callback(
         token_body.clone()
     };
 
-    let store_c = state.store.clone();
+    // Only this provider's JWKS is a trust anchor for its ID tokens.
     let artifact_c = artifact_to_dissect.clone();
-    let jwks_c = jwks_text.clone();
+    let mut trust = TrustContext {
+        expected_issuer: Some(idp.oidc_issuer.clone()),
+        expected_audience: Some(idp.oidc_client_id.clone()),
+        ..Default::default()
+    };
     let dissect = tokio::task::spawn_blocking(move || {
-        dissect_captured_artifact(&store_c, &artifact_c, jwks_c.as_deref())
+        if let Some(keys) = jwks.as_ref().and_then(|set| set["keys"].as_array()) {
+            for key in keys {
+                trust.keys.push(crate::lab::TrustedKey {
+                    label: "IdP JWKS".into(),
+                    kid: key["kid"].as_str().map(str::to_owned),
+                    jwk: Some(key.clone()),
+                    certificate_pem: None,
+                    private_key_pem: None,
+                    hmac_secret: None,
+                });
+            }
+        }
+        inspect(&artifact_c, &trust)
     })
     .await
     .ok();
+
+    let mut reasons = Vec::new();
+    if id_token.is_empty() {
+        reasons.push("missing ID token");
+    } else if let Some(report) = &dissect
+        && let ArtifactKind::JwtJws { claims, raw, .. } = &report.artifact
+        && raw == &id_token
+    {
+        if report.verification.state != VerificationState::VerifiedTrusted {
+            reasons.push("untrusted signature");
+        }
+        let issuer = idp.oidc_issuer.trim();
+        if issuer.is_empty() {
+            reasons.push("missing configured issuer");
+        } else if claims["iss"].as_str() != Some(issuer) {
+            reasons.push("issuer mismatch");
+        }
+        if claims["sub"].as_str().is_none_or(str::is_empty) {
+            reasons.push("missing subject");
+        }
+        let aud = &claims["aud"];
+        if idp.oidc_client_id.is_empty()
+            || !(aud == &idp.oidc_client_id
+                || aud
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v == &idp.oidc_client_id)))
+        {
+            reasons.push("audience mismatch");
+        }
+        if aud.as_array().is_some_and(|a| a.len() > 1)
+            && claims["azp"].as_str() != Some(idp.oidc_client_id.as_str())
+        {
+            reasons.push("azp mismatch");
+        }
+        if claims["exp"]
+            .as_i64()
+            .is_none_or(|exp| exp <= Utc::now().timestamp())
+        {
+            reasons.push("expired or missing exp");
+        }
+        if !claims["nonce"]
+            .as_str()
+            .is_some_and(|n| crate::oidc::constant_equal(n, &flow.nonce))
+        {
+            reasons.push("nonce mismatch");
+        }
+    } else {
+        reasons.push("invalid ID token");
+    }
+    let flow_note = if reasons.is_empty() {
+        let method = if idp.oidc_use_pkce {
+            "Auth Code + PKCE"
+        } else {
+            "Auth Code"
+        };
+        format!("{method} verified (signature, iss, aud, nonce)")
+    } else {
+        format!("UNVERIFIED ID token: {}", reasons.join(", "))
+    };
 
     let subject = dissect
         .as_ref()
@@ -278,10 +348,7 @@ async fn oidc_callback(
         protocol: "OIDC".into(),
         received_at: Utc::now().to_rfc3339(),
         subject: subject.clone(),
-        flow_note: format!(
-            "Auth Code + PKCE verified (nonce={})",
-            &flow.nonce[..flow.nonce.len().min(8)]
-        ),
+        flow_note,
         raw_artifact: artifact_to_dissect,
         id_token,
         access_token,

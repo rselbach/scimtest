@@ -1,3 +1,4 @@
+mod chooser;
 use axum::{
     Router,
     body::Body,
@@ -228,7 +229,7 @@ async fn saml_requests_are_decoded_and_responses_and_session_cookies_require_sec
         ("SAMLRequest", STANDARD.encode(xml)),
     ])
     .unwrap();
-    let (status, headers, bytes) = f.send("POST", "/saml/greendale/sso", &form, &[]).await;
+    let (status, headers, bytes) = chooser::submit(&f.app, "/saml/greendale/sso", &form, "").await;
     assert_eq!(status, StatusCode::OK);
     let html = String::from_utf8(bytes).unwrap();
     let encoded = html
@@ -252,7 +253,7 @@ async fn saml_requests_are_decoded_and_responses_and_session_cookies_require_sec
     assert!(!text.contains(cookie));
     assert!(!text.contains("troy@greendale.edu"));
     f.settings(json!({"record_secrets":true})).await;
-    let (status, _, _) = f.send("POST", "/saml/greendale/sso", &form, &[]).await;
+    let (status, _, _) = chooser::submit(&f.app, "/saml/greendale/sso", &form, "").await;
     assert_eq!(status, StatusCode::OK);
     let traffic = f.traffic().await;
     let text = traffic["entries"][0].as_str().unwrap();

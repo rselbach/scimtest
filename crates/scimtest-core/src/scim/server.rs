@@ -439,58 +439,280 @@ pub fn group_to_scim(group: &Group, dir: &Directory, base_url: &str) -> (Value, 
     (obj, etag)
 }
 
-/// Evaluates common RFC 7644 filter expressions (`eq`, `co`, `sw`, `pr`, optional `and`).
-pub fn matches_filter(resource: &Value, filter: &str) -> bool {
-    let filter = filter.trim();
-    if filter.is_empty() {
-        return true;
-    }
-    // Split top-level " and " (case-insensitive)
-    let lower = filter.to_ascii_lowercase();
-    if let Some(pos) = lower.find(" and ") {
-        let left = &filter[..pos];
-        let right = &filter[pos + 5..];
-        return matches_filter(resource, left) && matches_filter(resource, right);
-    }
-    let trimmed = filter.trim_matches(|c| c == '(' || c == ')').trim();
-    let mut parts = trimmed.splitn(3, char::is_whitespace);
-    let Some(attr) = parts.next() else {
-        return true;
-    };
-    let Some(op) = parts.next() else {
-        return true;
-    };
-    let op = op.to_ascii_lowercase();
-    let raw_val = parts
-        .next()
-        .unwrap_or("")
-        .trim()
-        .trim_matches('"')
-        .to_owned();
+/// Parsed once per list/search request. Flat boolean chains do not consume stack.
+#[derive(Debug)]
+pub struct ScimFilter(Expression);
 
-    let candidates = extract_attr_values(resource, attr);
-    match op.as_str() {
-        "pr" => !candidates.is_empty(),
-        "eq" => candidates.iter().any(|v| v.eq_ignore_ascii_case(&raw_val)),
-        "co" => {
-            let needle = raw_val.to_ascii_lowercase();
-            candidates
-                .iter()
-                .any(|v| v.to_ascii_lowercase().contains(&needle))
+#[derive(Debug)]
+enum Expression {
+    And(Vec<Self>),
+    Or(Vec<Self>),
+    Not(Box<Self>),
+    ValuePath(String, Box<Self>),
+    Compare(String, Operator, Value),
+}
+
+#[derive(Debug)]
+enum Operator {
+    Eq,
+    Ne,
+    Co,
+    Sw,
+    Ew,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Pr,
+}
+
+impl ScimFilter {
+    pub fn matches(&self, resource: &Value) -> bool {
+        self.0.matches(resource)
+    }
+}
+
+impl Expression {
+    fn matches(&self, resource: &Value) -> bool {
+        use Operator::*;
+        match self {
+            Self::And(items) => items.iter().all(|f| f.matches(resource)),
+            Self::Or(items) => items.iter().any(|f| f.matches(resource)),
+            Self::Not(inner) => !inner.matches(resource),
+            Self::ValuePath(attr, predicate) => resource
+                .as_object()
+                .and_then(|obj| obj.iter().find(|(name, _)| name.eq_ignore_ascii_case(attr)))
+                .and_then(|(_, values)| values.as_array())
+                .is_some_and(|values| values.iter().any(|entry| predicate.matches(entry))),
+            Self::Compare(attr, op, value) => {
+                let candidates = extract_attr_values(resource, attr);
+                if matches!(op, Pr) {
+                    return candidates.iter().any(|v| !v.is_empty());
+                }
+                let expected = match value {
+                    Value::String(s) => s.to_lowercase(),
+                    _ => value.to_string(),
+                };
+                candidates.iter().any(|v| {
+                    let actual = v.to_lowercase();
+                    let order = if let Some(number) = value.as_f64() {
+                        actual
+                            .parse::<f64>()
+                            .ok()
+                            .and_then(|n| n.partial_cmp(&number))
+                    } else {
+                        Some(actual.cmp(&expected))
+                    };
+                    match op {
+                        Eq => order.is_some_and(|o| o.is_eq()),
+                        Ne => order.is_some_and(|o| !o.is_eq()),
+                        Co => actual.contains(&expected),
+                        Sw => actual.starts_with(&expected),
+                        Ew => actual.ends_with(&expected),
+                        Gt => order.is_some_and(|o| o.is_gt()),
+                        Ge => order.is_some_and(|o| o.is_ge()),
+                        Lt => order.is_some_and(|o| o.is_lt()),
+                        Le => order.is_some_and(|o| o.is_le()),
+                        Pr => unreachable!(),
+                    }
+                })
+            }
         }
-        "sw" => {
-            let needle = raw_val.to_ascii_lowercase();
-            candidates
-                .iter()
-                .any(|v| v.to_ascii_lowercase().starts_with(&needle))
+    }
+}
+
+pub fn matches_filter(resource: &Value, filter: &str) -> bool {
+    parse_scim_filter(filter).is_ok_and(|f| f.matches(resource))
+}
+
+pub fn parse_scim_filter(filter: &str) -> Result<ScimFilter, String> {
+    let mut parser = FilterParser(filter.trim());
+    if parser.0.is_empty() {
+        return Ok(ScimFilter(Expression::And(Vec::new())));
+    }
+    let expr = parser.or(0)?;
+    if !parser.0.trim().is_empty() {
+        return Err("Unexpected trailing filter input".into());
+    }
+    Ok(ScimFilter(expr))
+}
+
+struct FilterParser<'a>(&'a str);
+
+fn valid_attr_name(name: &str) -> bool {
+    name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+}
+
+impl<'a> FilterParser<'a> {
+    fn word(&mut self) -> &'a str {
+        let end = self
+            .0
+            .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']'))
+            .unwrap_or(self.0.len());
+        let (word, rest) = self.0.split_at(end);
+        self.0 = rest;
+        word
+    }
+
+    fn space(&mut self) -> Result<(), String> {
+        let rest = self.0.trim_start();
+        if rest.len() == self.0.len() {
+            return Err("Expected whitespace in filter".into());
         }
-        _ => true,
+        self.0 = rest;
+        Ok(())
+    }
+
+    fn logical(&mut self, keyword: &str) -> bool {
+        let saved = self.0;
+        if self.space().is_ok() && self.word().eq_ignore_ascii_case(keyword) && self.space().is_ok()
+        {
+            return true;
+        }
+        self.0 = saved;
+        false
+    }
+
+    fn or(&mut self, depth: usize) -> Result<Expression, String> {
+        let first = self.and(depth)?;
+        if !self.logical("or") {
+            return Ok(first);
+        }
+        let mut items = vec![first];
+        loop {
+            items.push(self.and(depth)?);
+            if !self.logical("or") {
+                return Ok(Expression::Or(items));
+            }
+        }
+    }
+
+    fn and(&mut self, depth: usize) -> Result<Expression, String> {
+        let first = self.primary(depth)?;
+        if !self.logical("and") {
+            return Ok(first);
+        }
+        let mut items = vec![first];
+        loop {
+            items.push(self.primary(depth)?);
+            if !self.logical("and") {
+                return Ok(Expression::And(items));
+            }
+        }
+    }
+
+    fn primary(&mut self, depth: usize) -> Result<Expression, String> {
+        if depth > 16 {
+            return Err("Filter nesting exceeds 16 levels".into());
+        }
+        self.0 = self.0.trim_start();
+        if let Some(rest) = self.0.strip_prefix('(') {
+            self.0 = rest;
+            let expr = self.or(depth + 1)?;
+            self.0 = self
+                .0
+                .trim_start()
+                .strip_prefix(')')
+                .ok_or("Missing closing parenthesis")?;
+            return Ok(expr);
+        }
+        const MAX_PATH_BYTES: usize = 1024;
+        let input = self.0;
+        let attr = self.word();
+        if attr.eq_ignore_ascii_case("not") {
+            if !self.0.starts_with('(') {
+                self.space()?;
+            }
+            return Ok(Expression::Not(Box::new(self.primary(depth + 1)?)));
+        }
+        let path = attr.rsplit_once(':').map_or(attr, |(_, path)| path);
+        if attr.len() > MAX_PATH_BYTES
+            || !attr.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            || !attr
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
+            || !path.split('.').all(valid_attr_name)
+        {
+            return Err("Expected a filter attribute".into());
+        }
+        if self.0.starts_with('[') {
+            if path.contains('.') {
+                return Err("Expected a base attribute before '['".into());
+            }
+            // Limit the bracket expression before decoding any quoted string. A single
+            // comparison cannot recurse into a second valuePath.
+            let bounded = &input[..input.floor_char_boundary(MAX_PATH_BYTES)];
+            let mut inner = FilterParser(
+                bounded
+                    .get(attr.len() + 1..)
+                    .ok_or("Filter path too long")?
+                    .trim_start(),
+            );
+            let name = inner.word();
+            if !valid_attr_name(name) {
+                return Err("Expected a valuePath attribute".into());
+            }
+            let mut predicate = inner.comparison(name)?;
+            let rest = inner
+                .0
+                .trim_start()
+                .strip_prefix(']')
+                .ok_or("Missing closing bracket")?;
+            self.0 = &input[bounded.len() - rest.len()..];
+            if let Some(rest) = self.0.strip_prefix('.') {
+                self.0 = rest;
+                let sub = self.word();
+                if input.len() - self.0.len() > MAX_PATH_BYTES || !valid_attr_name(sub) {
+                    return Err("Invalid valuePath sub-attribute".into());
+                }
+                // Both comparisons must hold for the same entry in the array.
+                predicate = Expression::And(vec![predicate, self.comparison(sub)?]);
+            }
+            return Ok(Expression::ValuePath(attr.into(), Box::new(predicate)));
+        }
+        self.comparison(attr)
+    }
+
+    fn comparison(&mut self, attr: &str) -> Result<Expression, String> {
+        self.space()?;
+        let op = match self.word().to_ascii_lowercase().as_str() {
+            "eq" => Operator::Eq,
+            "ne" => Operator::Ne,
+            "co" => Operator::Co,
+            "sw" => Operator::Sw,
+            "ew" => Operator::Ew,
+            "gt" => Operator::Gt,
+            "ge" => Operator::Ge,
+            "lt" => Operator::Lt,
+            "le" => Operator::Le,
+            "pr" => return Ok(Expression::Compare(attr.into(), Operator::Pr, Value::Null)),
+            _ => return Err("Unsupported filter operator".into()),
+        };
+        self.space()?;
+        let value = if self.0.starts_with('"') {
+            let mut stream = serde_json::Deserializer::from_str(self.0).into_iter::<String>();
+            let s = stream
+                .next()
+                .and_then(Result::ok)
+                .ok_or("Invalid quoted filter value")?;
+            self.0 = &self.0[stream.byte_offset()..];
+            Value::String(s)
+        } else {
+            match serde_json::from_str(self.word()) {
+                Ok(v @ (Value::Number(_) | Value::Bool(_) | Value::Null)) => v,
+                _ => return Err("Expected a quoted string, boolean, number or null".into()),
+            }
+        };
+        Ok(Expression::Compare(attr.into(), op, value))
     }
 }
 
 fn extract_attr_values(resource: &Value, attr: &str) -> Vec<String> {
     let attr_lower = attr.to_ascii_lowercase();
-    if attr_lower == "emails.value" || attr_lower == "emails[type eq \"work\"].value" {
+    if attr_lower == "emails.value" {
         return resource
             .get("emails")
             .and_then(Value::as_array)

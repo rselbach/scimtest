@@ -827,6 +827,25 @@ fn dissect_saml(
                             spec_ref: "CVE-2017-11427 / SAML Security".into(),
                         });
                     }
+                } else if local == "AudienceRestriction"
+                    && let Some(expected) =
+                        trust.expected_audience.as_deref().filter(|s| !s.is_empty())
+                    && !doc.children(node).into_iter().any(|child| {
+                        doc.element(child).is_some_and(|el| {
+                            el.name.local_name == "Audience"
+                                && el.name.namespace_uri.as_deref()
+                                    == Some(crate::saml::ASSERTION_NS)
+                                && collect_text(&doc, child) == expected
+                        })
+                    })
+                {
+                    findings.push(ExpertFinding {
+                        severity: Severity::Error,
+                        code: "SAML_AUD_MISMATCH".into(),
+                        title: "Audience restriction mismatch".into(),
+                        detail: format!("AudienceRestriction does not include {expected:?}"),
+                        spec_ref: "SAML Core §2.5.1.4".into(),
+                    });
                 } else if local == "Audience" && audience_text.is_none() {
                     audience_text = Some(collect_text(&doc, node));
                 } else if local == "Conditions" {
@@ -895,7 +914,7 @@ fn dissect_saml(
 
     // Inspect XMLDSIG references & algorithms
     let mut referenced_ids: HashSet<String> = HashSet::new();
-    let mut embedded_certs_pem: Vec<String> = Vec::new();
+    let mut embedded_certs_der: Vec<Vec<u8>> = Vec::new();
     let mut sig_alg_found = String::new();
     for sig_node in &signature_nodes {
         for child in doc.children(*sig_node) {
@@ -953,10 +972,8 @@ fn dissect_saml(
                                 .chars()
                                 .filter(|c| !c.is_whitespace())
                                 .collect();
-                            if !b64.is_empty() {
-                                embedded_certs_pem.push(format!(
-                                    "-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----"
-                                ));
+                            if let Ok(der) = STANDARD.decode(b64) {
+                                embedded_certs_der.push(der);
                             }
                         }
                         for kc in doc.children(kn) {
@@ -1014,7 +1031,7 @@ fn dissect_saml(
                 summary: "No <ds:Signature> present in SAML XML".into(),
             }
         } else {
-            verify_saml_xml_signatures(xml, &sig_alg_found, &embedded_certs_pem, trust)
+            verify_saml_xml_signatures(xml, &sig_alg_found, &embedded_certs_der, trust)
         };
 
     if verification.state == VerificationState::InvalidSignature {
@@ -1133,7 +1150,7 @@ fn build_xml_tree(
 fn verify_saml_xml_signatures(
     xml: &str,
     alg: &str,
-    embedded_certs: &[String],
+    embedded_certs: &[Vec<u8>],
     trust: &TrustContext,
 ) -> VerificationSummary {
     let mut trusted_tried = 0usize;
@@ -1159,8 +1176,8 @@ fn verify_saml_xml_signatures(
     }
 
     // Try embedded certificate so user can distinguish "tampered bytes" vs "untrusted signer"
-    for pem in embedded_certs {
-        if let Ok(key) = bergshamra::keys::loader::load_x509_cert_pem(pem.as_bytes()) {
+    for der in embedded_certs {
+        if let Ok(key) = bergshamra::keys::loader::load_x509_cert_der(der) {
             let mut keys = KeysManager::new();
             keys.add_key(key);
             if matches!(

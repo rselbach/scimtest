@@ -17,7 +17,7 @@ use crate::{
     intercept::{BreakpointStage, InterceptAction},
     scim::server::{
         ScimServerConfig, ScimServerPreset, apply_group_patch_ops, apply_user_patch_ops,
-        group_to_scim, matches_filter, parse_group_input_from_scim, parse_user_input_from_scim,
+        group_to_scim, parse_group_input_from_scim, parse_scim_filter, parse_user_input_from_scim,
         resource_types_document, schemas_document, scim_error, service_provider_config,
         user_to_scim,
     },
@@ -372,7 +372,17 @@ async fn list_users(
     let base = base_scim_url(&state, &slug, &headers);
     let store = state.store.clone();
     let env_id = gate.env_id.clone();
-    let filter = query.filter.unwrap_or_default();
+    let filter = match parse_scim_filter(&query.filter.unwrap_or_default()) {
+        Ok(filter) => filter,
+        Err(err) => {
+            let r = scim_json(
+                StatusCode::BAD_REQUEST,
+                scim_error(400, Some("invalidFilter"), &err),
+                None,
+            );
+            return finalize_scim_response(&state, &slug, "GET", &path, &headers, "", r).await;
+        }
+    };
     let start_index = query.start_index.unwrap_or(1).max(1);
     let count = query.count.unwrap_or(100).clamp(1, 200);
 
@@ -383,7 +393,7 @@ async fn list_users(
             .iter()
             .filter(|u| !u.deleted)
             .map(|u| user_to_scim(u, &base).0)
-            .filter(|v| matches_filter(v, &filter))
+            .filter(|v| filter.matches(v))
             .collect();
         let total = all.len();
         let page: Vec<Value> = all.into_iter().skip(start_index - 1).take(count).collect();
@@ -806,7 +816,17 @@ async fn list_groups(
     let base = base_scim_url(&state, &slug, &headers);
     let store = state.store.clone();
     let env_id = gate.env_id.clone();
-    let filter = query.filter.unwrap_or_default();
+    let filter = match parse_scim_filter(&query.filter.unwrap_or_default()) {
+        Ok(filter) => filter,
+        Err(err) => {
+            let r = scim_json(
+                StatusCode::BAD_REQUEST,
+                scim_error(400, Some("invalidFilter"), &err),
+                None,
+            );
+            return finalize_scim_response(&state, &slug, "GET", &path, &headers, "", r).await;
+        }
+    };
     let start_index = query.start_index.unwrap_or(1).max(1);
     let count = query.count.unwrap_or(100).clamp(1, 200);
 
@@ -817,7 +837,7 @@ async fn list_groups(
             .iter()
             .filter(|g| !g.deleted)
             .map(|g| group_to_scim(g, &dir, &base).0)
-            .filter(|v| matches_filter(v, &filter))
+            .filter(|v| filter.matches(v))
             .collect();
         let total = all.len();
         let page: Vec<Value> = all.into_iter().skip(start_index - 1).take(count).collect();
@@ -1186,7 +1206,18 @@ async fn scim_search(
     let env_id = gate.env_id.clone();
     let start_index = req.start_index.unwrap_or(1).max(1);
     let count = req.count.unwrap_or(100).clamp(1, 200);
-    let filter = req.filter;
+    let filter = match parse_scim_filter(&req.filter) {
+        Ok(filter) => filter,
+        Err(err) => {
+            let r = scim_json(
+                StatusCode::BAD_REQUEST,
+                scim_error(400, Some("invalidFilter"), &err),
+                None,
+            );
+            return finalize_scim_response(&state, &slug, "POST", &path, &headers, &raw_body, r)
+                .await;
+        }
+    };
 
     let result = tokio::task::spawn_blocking(move || -> Result<Value, Error> {
         let dir = store.directory(&env_id)?;
@@ -1195,14 +1226,14 @@ async fn scim_search(
             .iter()
             .filter(|u| !u.deleted)
             .map(|u| user_to_scim(u, &base).0)
-            .filter(|v| matches_filter(v, &filter))
+            .filter(|v| filter.matches(v))
             .collect();
         all.extend(
             dir.groups
                 .iter()
                 .filter(|g| !g.deleted)
                 .map(|g| group_to_scim(g, &dir, &base).0)
-                .filter(|v| matches_filter(v, &filter)),
+                .filter(|v| filter.matches(v)),
         );
         let total = all.len();
         let page: Vec<Value> = all.into_iter().skip(start_index - 1).take(count).collect();
@@ -1242,7 +1273,7 @@ async fn scim_bulk(
                 .await;
         }
     };
-    let parsed: Value = match serde_json::from_slice(&body) {
+    let mut parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(err) => {
             let r = scim_json(
@@ -1255,10 +1286,22 @@ async fn scim_bulk(
         }
     };
     let ops = parsed
-        .get("Operations")
-        .and_then(Value::as_array)
-        .cloned()
+        .get_mut("Operations")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default();
+    if ops.len() > 100 {
+        let r = scim_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            scim_error(
+                413,
+                Some("tooMany"),
+                "Bulk request exceeds maxOperations (100)",
+            ),
+            None,
+        );
+        return finalize_scim_response(&state, &slug, "POST", &path, &headers, &raw_body, r).await;
+    }
     let fail_on_errors = parsed
         .get("failOnErrors")
         .and_then(Value::as_u64)
@@ -1274,7 +1317,7 @@ async fn scim_bulk(
         let mut bulk_map: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
 
-        for op in ops.into_iter().take(100) {
+        for op in ops {
             if fail_on_errors > 0 && errors >= fail_on_errors {
                 break;
             }

@@ -1,10 +1,10 @@
 use crate::application::{
     ApplicationSettings, INSTANCE_MAX_IDLE_DAYS, MAX_INSTANCES, valid_application_id,
 };
+use crate::auth::{equal_secret, random_hex};
 use crate::null_default;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,6 +16,8 @@ use std::{
 
 #[cfg(test)]
 mod tests;
+
+const MAX_SESSIONS: usize = 256;
 
 pub const REVOKED_INSTANCE: &str = "installation revoked";
 
@@ -43,6 +45,16 @@ pub struct Session {
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "serialize_time")]
     pub expires_at: DateTime<Utc>,
+}
+
+impl Session {
+    fn valid(&self, key: &str, now: DateTime<Utc>) -> bool {
+        self.login == "rselbach"
+            && self.admin
+            && !self.csrf_token.is_empty()
+            && now < self.expires_at
+            && equal_secret(key, &self.id)
+    }
 }
 
 impl Default for Session {
@@ -143,6 +155,19 @@ struct StoreData {
     application_profiles: BTreeMap<String, ApplicationProfile>,
 }
 
+impl StoreData {
+    fn prune_sessions(&mut self, now: DateTime<Utc>, limit: usize) {
+        self.sessions.retain(|key, session| session.valid(key, now));
+        if self.sessions.len() > limit {
+            let mut sessions: Vec<_> = std::mem::take(&mut self.sessions).into_iter().collect();
+            sessions.select_nth_unstable_by_key(limit, |(_, session)| {
+                std::cmp::Reverse(session.created_at)
+            });
+            self.sessions = sessions.into_iter().take(limit).collect();
+        }
+    }
+}
+
 enum Commit<T> {
     Save(T),
     Unchanged(T),
@@ -166,7 +191,9 @@ impl Store {
             Err(error) if error.kind() == ErrorKind::NotFound => StoreData::default(),
             Err(error) => return Err(error.into()),
         };
-        let mut migrated = false;
+        let session_count = data.sessions.len();
+        data.prune_sessions(Utc::now(), MAX_SESSIONS);
+        let mut migrated = session_count != data.sessions.len();
         for profile in data.application_profiles.values_mut() {
             for instance in profile.instances.values_mut() {
                 if instance.created_at != zero_time() {
@@ -250,6 +277,7 @@ impl Store {
             expires_at: now + Duration::days(30),
         };
         self.transaction(|data| {
+            data.prune_sessions(now, MAX_SESSIONS - 1);
             data.sessions.insert(session.id.clone(), session.clone());
             Ok(Commit::Save(session))
         })
@@ -257,18 +285,21 @@ impl Store {
 
     pub fn session(&self, id: &str) -> Result<Option<Session>> {
         let mut current = self.read()?;
-        let Some(session) = current.sessions.get(id) else {
+        // Scan every key so neither tree ordering nor a matching prefix guides lookup.
+        let mut matched = None;
+        for (key, session) in &current.sessions {
+            if equal_secret(key, id) {
+                matched = Some((key, session));
+            }
+        }
+        let Some((key, session)) = matched else {
             return Ok(None);
         };
-        if session.login == "rselbach"
-            && session.admin
-            && !session.csrf_token.is_empty()
-            && Utc::now() < session.expires_at
-        {
+        if session.valid(key, Utc::now()) {
             return Ok(Some(session.clone()));
         }
         let mut draft = current.clone();
-        draft.sessions.remove(id);
+        draft.sessions.remove(key);
         self.save(&draft)?;
         *current = draft;
         Ok(None)
@@ -276,7 +307,7 @@ impl Store {
 
     pub fn delete_session(&self, id: &str) -> Result<()> {
         self.transaction(|data| {
-            data.sessions.remove(id);
+            data.sessions.retain(|key, _| !equal_secret(key, id));
             Ok(Commit::Save(()))
         })
     }
@@ -617,13 +648,4 @@ fn prune_other_idle(
             || instance.revoked
             || now - instance.last_used_at <= Duration::days(INSTANCE_MAX_IDLE_DAYS)
     });
-}
-
-fn random_hex(bytes: usize) -> Result<String> {
-    let mut random = vec![0; bytes];
-    rand::rngs::OsRng.try_fill_bytes(&mut random)?;
-    Ok(random
-        .into_iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
 }

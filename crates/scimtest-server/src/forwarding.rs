@@ -30,6 +30,17 @@ impl Drop for Pending {
     }
 }
 
+async fn read_body(body: Body, limit: usize, timeout: Duration) -> Result<Bytes, Response> {
+    match tokio::time::timeout(timeout, to_bytes(body, limit)).await {
+        Ok(Ok(body)) => Ok(body),
+        Ok(Err(_)) => Err(error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "request body too large",
+        )),
+        Err(_) => Err(error(StatusCode::REQUEST_TIMEOUT, "request body timed out")),
+    }
+}
+
 pub(crate) async fn forward(
     state: Arc<State>,
     tunnel: Arc<Tunnel>,
@@ -53,14 +64,15 @@ pub(crate) async fn forward(
     };
     tunnel.requests.fetch_add(1, Ordering::Relaxed);
     let (parts, body) = request.into_parts();
-    let body = match tokio::time::timeout(
+    let body = match read_body(
+        body,
+        state.config.max_body_bytes as usize,
         Duration::from_secs(30),
-        to_bytes(body, state.config.max_body_bytes as usize),
     )
     .await
     {
-        Ok(Ok(body)) => body,
-        _ => return error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+        Ok(body) => body,
+        Err(response) => return response,
     };
     let stream_id = state
         .next_stream
@@ -139,12 +151,7 @@ pub(crate) async fn forward(
         },
     ));
     let mut response = Response::new(body);
-    let status = if message.status_code == 0 {
-        200
-    } else {
-        message.status_code
-    };
-    *response.status_mut() = u16::try_from(status)
+    *response.status_mut() = u16::try_from(message.status_code)
         .ok()
         .filter(|&status| (200..=599).contains(&status))
         .and_then(|status| StatusCode::from_u16(status).ok())
@@ -198,6 +205,15 @@ pub(crate) fn strip_set_cookie_domains(headers: &mut axum::http::HeaderMap) {
 mod tests {
     use super::*;
     use axum::http::HeaderMap;
+
+    #[tokio::test]
+    async fn stalled_body_returns_request_timeout() {
+        let body = Body::from_stream(stream::pending::<Result<Bytes, Infallible>>());
+        let response = read_body(body, 1024, Duration::from_millis(1))
+            .await
+            .unwrap_err();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    }
 
     #[test]
     fn strip_set_cookie_domains_removes_only_domain_attributes_and_hop_headers_strip_lowercase() {

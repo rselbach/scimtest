@@ -648,9 +648,17 @@ fn allowed_dashboard_mutation_enforces_scheme_host_and_loopback_boundaries() {
         }
         let request = builder.body(Body::empty()).unwrap();
         assert_eq!(
-            server.0.allowed_mutation(&request),
+            server
+                .0
+                .allowed_mutation(&request, "127.0.0.1:7000".parse().unwrap()),
             want,
             "host={host} origin={origin} site={site}"
+        );
+        let remote = "192.0.2.42:7000".parse().unwrap();
+        assert_eq!(
+            server.0.allowed_mutation(&request, remote),
+            want && host == "admin.example.com",
+            "remote host={host} origin={origin} site={site}"
         );
     }
 }

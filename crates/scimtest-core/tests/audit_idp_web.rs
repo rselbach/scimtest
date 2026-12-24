@@ -1,3 +1,4 @@
+mod chooser;
 #[path = "tunnel/server.rs"]
 mod server;
 
@@ -325,42 +326,29 @@ async fn saml_sso_does_not_create_session_on_status_fault_or_build_error() {
     let identity = Identity::new(store.clone());
     let app = api::router_with_identity(store, TOKEN.into(), HOST.into(), identity.clone());
 
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!(
-                    "/saml/greendale/sso?user_id={}&fault_saml_status=AuthnFailed",
-                    troy.id
-                ))
-                .header("Host", HOST)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    assert!(!res.headers().contains_key("set-cookie"));
+    let (status, headers, _) = chooser::submit(
+        &app,
+        "/saml/greendale/sso",
+        &format!("user_id={}&fault_saml_status=AuthnFailed", troy.id),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key("set-cookie"));
     assert!(identity.sessions(&env.id).unwrap().is_empty());
     let inspections = identity.saml_inspections(&env.id).unwrap();
     assert_eq!(inspections.len(), 1);
     assert_eq!(inspections[0]["AssertionID"], "");
 
-    let res = app
-        .oneshot(
-            Request::builder()
-                .uri(format!(
-                    "/saml/greendale/sso?user_id={}&fault_tamper=xsw_assertion",
-                    troy.id
-                ))
-                .header("Host", HOST)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    assert!(!res.headers().contains_key("set-cookie"));
+    let (status, headers, _) = chooser::submit(
+        &app,
+        "/saml/greendale/sso",
+        &format!("user_id={}&fault_tamper=xsw_assertion", troy.id),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!headers.contains_key("set-cookie"));
     assert!(identity.sessions(&env.id).unwrap().is_empty());
 }
 
@@ -467,12 +455,25 @@ async fn tunneled_idp_session_cookie_is_path_scoped_and_secure() {
     ])
     .unwrap();
     server.send(json!({
+        "type":"request","stream_id":6,"method":"GET",
+        "path":format!("/greendale/oidc/greendale/authorize?{body}"),
+        "header":{"X-Forwarded-For":["203.0.113.7"]}
+    }));
+    let page = server.receive().await;
+    assert_eq!(page["status_code"], 200);
+    let csrf_cookie = page["header"]["Set-Cookie"][0].as_str().unwrap();
+    assert!(csrf_cookie.contains("Path=/greendale/") && csrf_cookie.contains("; Secure"));
+    let html = String::from_utf8(STANDARD.decode(page["body"].as_str().unwrap()).unwrap()).unwrap();
+    let csrf = hidden_input_value(&html, "csrf_token");
+    let body = format!("{body}&csrf_token={csrf}");
+    server.send(json!({
         "type": "request",
         "stream_id": 7,
         "method": "POST",
         "path": "/greendale/oidc/greendale/authorize",
         "header": {
             "X-Forwarded-For": ["203.0.113.7"],
+            "Cookie": [csrf_cookie.split(';').next().unwrap()],
             "Content-Type": ["application/x-www-form-urlencoded"]
         },
         "body": STANDARD.encode(body.as_bytes())
@@ -552,14 +553,8 @@ async fn oidc_logout_requires_single_use_confirm_token() {
         ("user_id", f.troy.as_str()),
     ])
     .unwrap();
-    let (status, headers, _) = f
-        .send(
-            "GET",
-            &format!("/oidc/greendale/authorize?{auth_query}"),
-            "",
-            &[],
-        )
-        .await;
+    let (status, headers, _) =
+        chooser::submit(&f.app, "/oidc/greendale/authorize", &auth_query, "").await;
     assert_eq!(status, StatusCode::FOUND);
     let session_cookie = headers["set-cookie"]
         .to_str()
@@ -616,14 +611,8 @@ async fn oidc_logout_requires_single_use_confirm_token() {
         ("user_id", f.abed.as_str()),
     ])
     .unwrap();
-    let (_, abed_headers, _) = f
-        .send(
-            "GET",
-            &format!("/oidc/greendale/authorize?{abed_query}"),
-            "",
-            &[],
-        )
-        .await;
+    let (_, abed_headers, _) =
+        chooser::submit(&f.app, "/oidc/greendale/authorize", &abed_query, "").await;
     let abed_cookie = abed_headers["set-cookie"]
         .to_str()
         .unwrap()
@@ -673,14 +662,8 @@ async fn oidc_client_auth_rejects_empty_secret_and_mismatched_client_id() {
         ("user_id", f.troy.as_str()),
     ])
     .unwrap();
-    let (_, headers, _) = f
-        .send(
-            "GET",
-            &format!("/oidc/greendale/authorize?{auth_query}"),
-            "",
-            &[],
-        )
-        .await;
+    let (_, headers, _) =
+        chooser::submit(&f.app, "/oidc/greendale/authorize", &auth_query, "").await;
     let code = url::Url::parse(headers["location"].to_str().unwrap())
         .unwrap()
         .query_pairs()
@@ -896,14 +879,8 @@ async fn resilience_protocol_scoping_and_armed_fault_banner_and_playground_refre
         ("user_id", f.troy.as_str()),
     ])
     .unwrap();
-    let (status, _, _) = f
-        .send(
-            "GET",
-            &format!("/oidc/greendale/authorize?{oidc_query}"),
-            "",
-            &[],
-        )
-        .await;
+    let (status, _, _) =
+        chooser::submit(&f.app, "/oidc/greendale/authorize", &oidc_query, "").await;
     assert_eq!(status, StatusCode::FOUND);
     assert_eq!(
         f.identity.resilience_run(&f.id).unwrap().unwrap().state,
@@ -911,14 +888,13 @@ async fn resilience_protocol_scoping_and_armed_fault_banner_and_playground_refre
     );
 
     // SAML flow consumes the SAML resilience scenario.
-    let (status, _, body) = f
-        .send(
-            "GET",
-            &format!("/saml/greendale/sso?user_id={}", f.troy),
-            "",
-            &[],
-        )
-        .await;
+    let (status, _, body) = chooser::submit(
+        &f.app,
+        "/saml/greendale/sso",
+        &format!("user_id={}", f.troy),
+        "",
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let saml_b64 = hidden_input_value(&String::from_utf8(body).unwrap(), "SAMLResponse");
     let saml_xml = String::from_utf8(STANDARD.decode(saml_b64).unwrap()).unwrap();
@@ -1010,14 +986,8 @@ async fn environment_delete_and_slug_rename_purge_runtime_state_and_inspector_tr
         ("user_id", f.troy.as_str()),
     ])
     .unwrap();
-    let (_, headers, _) = f
-        .send(
-            "GET",
-            &format!("/oidc/greendale/authorize?{auth_query}"),
-            "",
-            &[],
-        )
-        .await;
+    let (_, headers, _) =
+        chooser::submit(&f.app, "/oidc/greendale/authorize", &auth_query, "").await;
     let code = url::Url::parse(headers["location"].to_str().unwrap())
         .unwrap()
         .query_pairs()
@@ -1110,4 +1080,88 @@ async fn environment_delete_and_slug_rename_purge_runtime_state_and_inspector_tr
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(f.identity.flows(&f.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn interactive_choosers_require_same_origin_single_use_browser_credentials() {
+    let f = Fixture::new("assertion");
+    let auth = serde_urlencoded::to_string([
+        ("response_type", "code"),
+        ("client_id", "greendale-client"),
+        ("scope", "openid"),
+        ("redirect_uri", CALLBACK),
+    ])
+    .unwrap();
+    for (path, params, success) in [
+        (
+            "/oidc/greendale/authorize",
+            auth.as_str(),
+            StatusCode::FOUND,
+        ),
+        (
+            "/saml/greendale/sso",
+            "RelayState=Greendale",
+            StatusCode::OK,
+        ),
+    ] {
+        let form = format!("{params}&user_id={}", f.troy);
+        let (status, headers, body) = f.send("GET", &format!("{path}?{form}"), "", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        let cookie = headers["set-cookie"].to_str().unwrap();
+        assert!(cookie.starts_with("scimtest_csrf_greendale="));
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
+        let cookie = cookie.split(';').next().unwrap();
+        let csrf = hidden_input_value(&String::from_utf8(body).unwrap(), "csrf_token");
+        let signed = format!("{form}&csrf_token={csrf}");
+        let other = if path.starts_with("/oidc") {
+            "/saml/greendale/sso"
+        } else {
+            "/oidc/greendale/authorize"
+        };
+        assert_eq!(
+            f.send("POST", other, &signed, &[("Cookie", cookie)])
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            f.send("POST", path, &form, &[("Cookie", cookie)]).await.0,
+            StatusCode::FORBIDDEN
+        );
+        for headers in [
+            vec![],
+            vec![("Cookie", "scimtest_csrf_greendale=Abed")],
+            vec![("Cookie", cookie), ("Origin", "https://evil.example")],
+            vec![("Cookie", cookie), ("Sec-Fetch-Site", "cross-site")],
+        ] {
+            assert_eq!(
+                f.send("POST", path, &signed, &headers).await.0,
+                StatusCode::FORBIDDEN
+            );
+        }
+        let origin = format!("http://{HOST}");
+        let headers = [("Cookie", cookie), ("Origin", origin.as_str())];
+        assert_eq!(f.send("POST", path, &signed, &headers).await.0, success);
+        assert_eq!(
+            f.send("POST", path, &signed, &headers).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let request = format!(
+        r#"<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_req-abed" Destination="http://{HOST}/saml/greendale/sso" AssertionConsumerServiceURL="https://sp.greendale.example/acs"><saml:Issuer>urn:greendale:sp</saml:Issuer></samlp:AuthnRequest>"#
+    );
+    let body = serde_urlencoded::to_string([("SAMLRequest", STANDARD.encode(request))]).unwrap();
+    let (status, _, page) = f
+        .send(
+            "POST",
+            "/saml/greendale/sso",
+            &body,
+            &[
+                ("Origin", "https://sp.greendale.example"),
+                ("Sec-Fetch-Site", "cross-site"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(String::from_utf8(page).unwrap().contains("csrf_token"));
 }

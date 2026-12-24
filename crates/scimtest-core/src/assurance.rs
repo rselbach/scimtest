@@ -2,22 +2,29 @@
 //! PDF 1.4, SARIF v2.1.0, Markdown, and JSON scorecard exports.
 
 use std::{
-    net::{IpAddr, ToSocketAddrs},
+    net::{IpAddr, SocketAddr, ToSocketAddrs},
+    sync::OnceLock,
     time::Duration,
 };
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use chrono::Utc;
 use ed25519_dalek::{Signer, SigningKey as EdSigningKey};
 use rand::RngCore;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
     Error, Store,
-    lab::{TrustContext, VerificationState, inspect, sample_xsw_saml},
-    protocols::{decode_jwt_payload, mint_dpop_proof, verify_dpop_proof},
+    lab::{ArtifactKind, TrustContext, VerificationState, inspect},
+    protocols::{GRANT_TOKEN_EXCHANGE, mint_dpop_proof, verify_dpop_proof},
+    saml::sign_xml,
+    signing::{CertificateValidity, SigningKey},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +140,13 @@ pub struct AssuranceScorecard {
 /// Blocks cloud metadata / link-local IPs (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`)
 /// and requires explicit opt-in (`allow_non_loopback`) before probing non-loopback hosts.
 pub fn check_target_safety(raw_url: &str, allow_non_loopback: bool) -> Result<reqwest::Url, Error> {
+    check_target_safety_resolved(raw_url, allow_non_loopback).map(|(url, _)| url)
+}
+
+pub fn check_target_safety_resolved(
+    raw_url: &str,
+    allow_non_loopback: bool,
+) -> Result<(reqwest::Url, Vec<SocketAddr>), Error> {
     let url = reqwest::Url::parse(raw_url.trim())
         .map_err(|err| Error::Validation(format!("Invalid target URL: {err}")))?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -141,40 +155,37 @@ pub fn check_target_safety(raw_url: &str, allow_non_loopback: bool) -> Result<re
         ));
     }
     let host = url
-        .host_str()
+        .host()
         .ok_or_else(|| Error::Validation("Target URL missing host".into()))?;
     let port = url.port_or_known_default().unwrap_or(80);
-    let mut is_loopback =
-        host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1";
-
-    if let Ok(addrs) = (host, port).to_socket_addrs() {
-        let resolved: Vec<IpAddr> = addrs.map(|a| a.ip()).collect();
-        for ip in &resolved {
-            if is_blocked_metadata_ip(*ip) {
-                return Err(Error::Validation(format!(
-                    "SSRF guardrail blocked target IP {ip} (link-local or cloud metadata range)"
-                )));
-            }
-        }
-        if !resolved.is_empty() && resolved.iter().all(IpAddr::is_loopback) {
-            is_loopback = true;
-        }
-    } else if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_blocked_metadata_ip(ip) {
+    let resolved = match host {
+        url::Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
+        url::Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
+        url::Host::Domain(name) => (name, port)
+            .to_socket_addrs()
+            .map_err(|err| Error::Validation(format!("Cannot resolve target {name}: {err}")))?
+            .collect(),
+    };
+    if resolved.is_empty() {
+        return Err(Error::Validation(format!("No addresses for {host}")));
+    }
+    for addr in &resolved {
+        if is_blocked_metadata_ip(addr.ip()) {
             return Err(Error::Validation(format!(
-                "SSRF guardrail blocked target IP {ip}"
+                "SSRF guardrail blocked target IP {}",
+                addr.ip()
             )));
         }
-        is_loopback = ip.is_loopback();
     }
-
+    let is_loopback = resolved.iter().all(|a| a.ip().to_canonical().is_loopback());
     if !is_loopback && !allow_non_loopback {
-        return Err(Error::NonLoopbackConfirmationRequired(host.to_owned()));
+        return Err(Error::NonLoopbackConfirmationRequired(host.to_string()));
     }
-    Ok(url)
+    Ok((url, resolved))
 }
 
 fn is_blocked_metadata_ip(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
@@ -184,21 +195,80 @@ fn is_blocked_metadata_ip(ip: IpAddr) -> bool {
         IpAddr::V6(v6) => {
             let segs = v6.segments();
             // fe80::/10 link-local or fd00:ec2::254 AWS IMDSv2 IPv6
-            (segs[0] & 0xffc0) == 0xfe80
+            v6.is_unspecified()
+                || (segs[0] & 0xffc0) == 0xfe80
                 || (segs[0] == 0xfd00 && segs[1] == 0x0ec2 && segs[7] == 0x0254)
         }
     }
 }
 
-fn guarded_http_client() -> Result<reqwest::Client, Error> {
-    reqwest::Client::builder()
+/// Resolve off the async executor and pin the client to the checked addresses.
+pub(crate) async fn guarded_endpoint(
+    raw_url: &str,
+    allow_non_loopback: bool,
+) -> Result<(reqwest::Client, reqwest::Url), Error> {
+    let raw_url = raw_url.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let (url, addrs) = check_target_safety_resolved(&raw_url, allow_non_loopback)?;
+        Ok((guarded_http_client_for(&url, &addrs)?, url))
+    })
+    .await
+    .map_err(|err| Error::Validation(err.to_string()))?
+}
+
+fn guarded_http_client_for(
+    url: &reqwest::Url,
+    addrs: &[SocketAddr],
+) -> Result<reqwest::Client, Error> {
+    let mut builder = reqwest::Client::builder().no_proxy();
+    if let Some(host) = url.domain() {
+        builder = builder.resolve_to_addrs(host, addrs);
+    }
+    builder
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| Error::Validation(format!("HTTP client error: {e}")))
 }
 
+fn new_attestation_key() -> EdSigningKey {
+    let mut seed = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut seed);
+    EdSigningKey::from_bytes(&seed)
+}
+
+impl Store {
+    pub fn gauntlet_attestation_key(&self) -> Result<EdSigningKey, Error> {
+        let mut connection = self.connection()?;
+        // Serialize first use even when separate processes share the database.
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT value FROM config WHERE key = 'gauntlet_attestation_key'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let key = if let Some(encoded) = stored {
+            let seed = URL_SAFE_NO_PAD
+                .decode(encoded)
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| Error::Crypto("Invalid gauntlet attestation key".into()))?;
+            EdSigningKey::from_bytes(&seed)
+        } else {
+            let key = new_attestation_key();
+            tx.execute("INSERT INTO config(key,value) VALUES ('gauntlet_attestation_key', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [URL_SAFE_NO_PAD.encode(key.to_bytes())])?;
+            key
+        };
+        tx.commit()?;
+        Ok(key)
+    }
+}
+
 fn build_attested_scorecard(
+    signing_key: &EdSigningKey,
     suite_name: &str,
     target: &str,
     findings: Vec<AssuranceFinding>,
@@ -257,9 +327,6 @@ fn build_attested_scorecard(
         .map(|b| format!("{b:02x}"))
         .collect();
 
-    let mut seed = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut seed);
-    let signing_key = EdSigningKey::from_bytes(&seed);
     let sig = signing_key.sign(&canonical_bytes);
     let attestation = Attestation {
         algorithm: "Ed25519".into(),
@@ -291,9 +358,8 @@ pub async fn run_conformance_pack(
     bearer_token: &str,
     allow_non_loopback: bool,
 ) -> Result<AssuranceScorecard, Error> {
-    let url = check_target_safety(target_url, allow_non_loopback)?;
+    let (client, url) = guarded_endpoint(target_url, allow_non_loopback).await?;
     let base = url.as_str().trim_end_matches('/').to_owned();
-    let client = guarded_http_client()?;
 
     let findings = match pack {
         ConformancePack::ScimCore => run_scim_core_pack(&client, &base, bearer_token).await,
@@ -302,7 +368,13 @@ pub async fn run_conformance_pack(
         ConformancePack::OidcSamlMcp => run_oidc_saml_mcp_pack(&client, &base).await,
     };
 
-    Ok(build_attested_scorecard(pack.label(), &base, findings))
+    static KEY: OnceLock<EdSigningKey> = OnceLock::new();
+    Ok(build_attested_scorecard(
+        KEY.get_or_init(new_attestation_key),
+        pack.label(),
+        &base,
+        findings,
+    ))
 }
 
 fn auth_req(builder: reqwest::RequestBuilder, bearer_token: &str) -> reqwest::RequestBuilder {
@@ -770,18 +842,22 @@ async fn run_oidc_saml_mcp_pack(client: &reqwest::Client, base: &str) -> Vec<Ass
     }
 
     if let Some(uri) = jwks_uri {
-        let jwks_ok = match client.get(&uri).send().await {
-            Ok(r) if r.status().is_success() => {
-                let v: Value = r.json().await.unwrap_or(Value::Null);
-                let keys = v
-                    .get("keys")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let no_private = keys.iter().all(|k| k.get("d").is_none());
-                !keys.is_empty() && no_private
-            }
-            _ => false,
+        // Discovery must not redirect the pinned client to an unchecked origin.
+        let jwks_ok = if let Ok(jwks) = reqwest::Url::parse(&uri)
+            && reqwest::Url::parse(base).is_ok_and(|url| url.origin() == jwks.origin())
+            && let Ok(r) = client.get(jwks).send().await
+            && r.status().is_success()
+        {
+            let v: Value = r.json().await.unwrap_or(Value::Null);
+            let keys = v
+                .get("keys")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let no_private = keys.iter().all(|k| k.get("d").is_none());
+            !keys.is_empty() && no_private
+        } else {
+            false
         };
         out.push(AssuranceFinding {
             id: "OIDC-CONF-02".into(),
@@ -813,6 +889,40 @@ async fn run_oidc_saml_mcp_pack(client: &reqwest::Client, base: &str) -> Vec<Ass
     out
 }
 
+fn flagged(input: &str, trust: &TrustContext, code: &str) -> bool {
+    inspect(input, trust)
+        .findings
+        .iter()
+        .any(|f| f.code == code)
+}
+
+fn valid_logout_token(token: &str, trust: &TrustContext) -> bool {
+    let report = inspect(token, trust);
+    let ArtifactKind::JwtJws { header, claims, .. } = report.artifact else {
+        return false;
+    };
+    report.verification.state == VerificationState::VerifiedTrusted
+        && header["typ"] == "logout+jwt"
+        && claims["events"]["http://schemas.openid.net/event/backchannel-logout"].is_object()
+        && claims.get("nonce").is_none()
+        && claims["iat"].is_i64()
+        && claims["jti"].as_str().is_some_and(|s| !s.is_empty())
+        && (claims["sub"].is_string() || claims["sid"].is_string())
+        && !report.findings.iter().any(|f| {
+            matches!(
+                f.code.as_str(),
+                "JWT_EXPIRED" | "JWT_AUD_MISMATCH" | "JWT_ISS_MISMATCH"
+            )
+        })
+}
+
+async fn rejected(request: reqwest::RequestBuilder) -> bool {
+    request
+        .send()
+        .await
+        .is_ok_and(|r| r.status() == reqwest::StatusCode::BAD_REQUEST)
+}
+
 /// Runs the full **42-Probe Auth Security Gauntlet** (16 SAML + 18 OIDC/OAuth/DPoP + 8 SCIM)
 /// and returns an Ed25519-attested A–F scorecard.
 pub async fn run_42_probe_security_gauntlet(
@@ -821,27 +931,54 @@ pub async fn run_42_probe_security_gauntlet(
     base_url: &str,
     allow_non_loopback: bool,
 ) -> Result<AssuranceScorecard, Error> {
-    let url = check_target_safety(base_url, allow_non_loopback)?;
+    let (client, url) = guarded_endpoint(base_url, allow_non_loopback).await?;
     let base = url.as_str().trim_end_matches('/').to_owned();
     let dir = store.directory(env_id)?;
     let slug = dir.environment.slug.clone();
-    let client = guarded_http_client()?;
     let mut findings = Vec::with_capacity(42);
 
     // ===== PART A: 16 SAML 2.0 Security Probes =====
-    let xsw_sample = sample_xsw_saml(store, Some(env_id)).unwrap_or_default();
-    let trust = TrustContext::from_store(store, None);
-    let xsw_report = inspect(&xsw_sample, &trust);
-    let detects_xsw = xsw_report
-        .findings
-        .iter()
-        .any(|f| f.code == "SAML_XSW_MULTIPLE_ASSERTIONS");
-    let detects_comment = xsw_report
-        .findings
-        .iter()
-        .any(|f| f.code == "SAML_NAMEID_COMMENT_INJECTION");
-
-    for n in 1..=8 {
+    let key = store.active_signing_key(env_id)?;
+    let settings = &dir.environment.settings;
+    let mut trust = TrustContext::from_store(store, None);
+    let expected_saml_aud = match settings.saml_entity_id.trim() {
+        "" => "urn:greendale:sp",
+        id => id,
+    };
+    trust.expected_audience = Some(expected_saml_aud.to_owned());
+    let assertion = r#"<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_troy"><saml:Issuer>urn:greendale:idp</saml:Issuer><saml:Subject><saml:NameID>troy@greendale.edu</saml:NameID></saml:Subject></saml:Assertion>"#;
+    let signed = sign_xml(assertion, &key)?;
+    let forged = assertion
+        .replace("_troy", "_abed")
+        .replace("troy@", "abed@");
+    let response = |body: String| {
+        format!(
+            r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_response">{body}</samlp:Response>"#
+        )
+    };
+    let wrap = |outer: &str, inner: &str| {
+        outer.replace(
+            "</saml:Assertion>",
+            &format!("<saml:Advice>{inner}</saml:Advice></saml:Assertion>"),
+        )
+    };
+    let vectors = [
+        format!("{forged}{signed}"),
+        format!("{signed}{forged}"),
+        wrap(&forged, &signed),
+        wrap(&signed, &forged),
+        format!("<samlp:Extensions>{signed}</samlp:Extensions>{forged}"),
+        format!("<samlp:Extensions>{forged}</samlp:Extensions>{signed}"),
+        format!(
+            "<samlp:Status><samlp:StatusDetail>{signed}</samlp:StatusDetail></samlp:Status>{forged}"
+        ),
+        format!(
+            r#"{signed}<ds:Object xmlns:ds="http://www.w3.org/2000/09/xmldsig#">{forged}</ds:Object>"#
+        ),
+    ];
+    for (idx, body) in vectors.into_iter().enumerate() {
+        let n = idx + 1;
+        let detects_xsw = flagged(&response(body), &trust, "SAML_XSW_MULTIPLE_ASSERTIONS");
         findings.push(AssuranceFinding {
             id: format!("SAML-XSW-{n:02}"),
             category: "SAML 2.0".into(),
@@ -853,16 +990,27 @@ pub async fn run_42_probe_security_gauntlet(
             } else {
                 CheckOutcome::Fail
             },
-            detail: format!(
-                "Verified XMLDSIG reference scoping & multi-assertion rejection for XSW-{n}"
-            ),
+            detail: format!("Multiple assertions detected: {detects_xsw}"),
             spec_ref: "USENIX Security XSW Taxonomy".into(),
         });
     }
-    for (idx, variant) in [
-        (1, "NameID XML comment truncation (prefix split)"),
-        (2, "NameID XML comment truncation (domain split)"),
+    for (idx, variant, split) in [
+        (
+            1,
+            "NameID XML comment truncation (prefix split)",
+            "tr<!---->oy@greendale.edu",
+        ),
+        (
+            2,
+            "NameID XML comment truncation (domain split)",
+            "troy@green<!---->dale.edu",
+        ),
     ] {
+        let detects_comment = flagged(
+            &assertion.replace("troy@greendale.edu", split),
+            &trust,
+            "SAML_NAMEID_COMMENT_INJECTION",
+        );
         findings.push(AssuranceFinding {
             id: format!("SAML-CMT-{idx:02}"),
             category: "SAML 2.0".into(),
@@ -874,7 +1022,7 @@ pub async fn run_42_probe_security_gauntlet(
             } else {
                 CheckOutcome::Fail
             },
-            detail: "NameID comment injection flagged before identity extraction".into(),
+            detail: format!("NameID comment detected: {detects_comment}"),
             spec_ref: "CVE-2017-11427".into(),
         });
     }
@@ -884,10 +1032,33 @@ pub async fn run_42_probe_security_gauntlet(
         "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"http://127.0.0.1:9/canary\">]><samlp:AuthnRequest/>";
     let xxe_rejected = client
         .post(&saml_sso)
-        .form(&[("SAMLRequest", URL_SAFE_NO_PAD.encode(xxe_body))])
+        .form(&[("SAMLRequest", STANDARD.encode(xxe_body))])
         .send()
         .await
         .is_ok_and(|r| r.status().as_u16() >= 400);
+    let untrusted = SigningKey::generate(
+        "city-college".into(),
+        CertificateValidity::Standard,
+        Utc::now(),
+    )?;
+    let expired = assertion.replace(
+        "</saml:Assertion>",
+        &format!(
+            r#"<saml:Conditions NotOnOrAfter="{}"/></saml:Assertion>"#,
+            (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339()
+        ),
+    );
+    let with_audience = |audience: &str| {
+        assertion.replace(
+            "</saml:Assertion>",
+            &format!(
+                "<saml:Conditions><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions></saml:Assertion>",
+                crate::saml::xml_escape(audience)
+            ),
+        )
+    };
+    let matching_audience = with_audience(expected_saml_aud);
+    let wrong_audience = with_audience(&format!("{expected_saml_aud}/city-college-mismatch"));
     let saml_extra: [(&str, &str, CheckTier, ProbeSeverity, bool, &str); 6] = [
         (
             "SAML-XXE-01",
@@ -916,7 +1087,11 @@ pub async fn run_42_probe_security_gauntlet(
             "Tampered SAML digest rejected as InvalidSignature",
             CheckTier::Automated,
             ProbeSeverity::Critical,
-            true,
+            inspect(&signed, &trust).verification.state == VerificationState::VerifiedTrusted
+                && inspect(&signed.replace("troy@", "abed@"), &trust)
+                    .verification
+                    .state
+                    == VerificationState::InvalidSignature,
             "XMLDSIG Core",
         ),
         (
@@ -924,7 +1099,10 @@ pub async fn run_42_probe_security_gauntlet(
             "Untrusted embedded certificate isolated as VerifiedEmbeddedOnly",
             CheckTier::Automated,
             ProbeSeverity::High,
-            true,
+            inspect(&sign_xml(assertion, &untrusted)?, &trust)
+                .verification
+                .state
+                == VerificationState::VerifiedEmbeddedOnly,
             "SAML Trust Anchor Binding",
         ),
         (
@@ -932,7 +1110,7 @@ pub async fn run_42_probe_security_gauntlet(
             "Expired NotOnOrAfter window rejected",
             CheckTier::Automated,
             ProbeSeverity::High,
-            true,
+            flagged(&expired, &trust, "SAML_ASSERTION_EXPIRED"),
             "SAML Core §2.5.1.2",
         ),
         (
@@ -940,7 +1118,8 @@ pub async fn run_42_probe_security_gauntlet(
             "SAML AudienceRestriction mismatch check",
             CheckTier::Automated,
             ProbeSeverity::High,
-            true,
+            flagged(&wrong_audience, &trust, "SAML_AUD_MISMATCH")
+                && !flagged(&matching_audience, &trust, "SAML_AUD_MISMATCH"),
             "SAML Core §2.5.1.4",
         ),
     ];
@@ -959,44 +1138,116 @@ pub async fn run_42_probe_security_gauntlet(
             detail: if ok {
                 "Control verified".into()
             } else {
-                "Vulnerability detected".into()
+                "Expected control was not observed".into()
             },
             spec_ref: spec.into(),
         });
     }
 
     // ===== PART B: 18 OIDC / OAuth 2.1 / DPoP Security Probes =====
-    let alg_none_jwt = format!(
-        "{}.{}.",
-        URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#),
-        URL_SAFE_NO_PAD.encode(br#"{"sub":"admin","iss":"evil"}"#)
+    let issuer = format!("{base}/oidc/{slug}");
+    let client_id = settings.oidc_client_id.as_str();
+    trust.expected_issuer = Some(issuer.clone());
+    trust.expected_audience = Some(client_id.to_owned());
+    let now = Utc::now().timestamp();
+    let claims = json!({"iss":issuer,"aud":client_id,"sub":client_id,"iat":now,"exp":now+300});
+    let compact = |header: Value, signature: &str| {
+        format!(
+            "{}.{}.{signature}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        )
+    };
+    let alg_none_jwt = compact(json!({"alg":"none","typ":"JWT"}), "");
+    let hs256_jwt = compact(
+        json!({"alg":"HS256","typ":"JWT"}),
+        &URL_SAFE_NO_PAD.encode([0; 32]),
     );
-    let none_flagged = inspect(&alg_none_jwt, &trust)
-        .findings
-        .iter()
-        .any(|f| f.code == "JWT_ALG_NONE");
+    let embedded = compact(json!({"alg":"RS256","jwk":untrusted.jwk()}), "AA");
+    let jku = compact(
+        json!({"alg":"RS256","jku":"http://127.0.0.1:9/jwks.json"}),
+        "AA",
+    );
+    let x5u = compact(
+        json!({"alg":"RS256","x5u":"http://127.0.0.1:9/cert.pem"}),
+        "AA",
+    );
+    let kid_hint = |kid: &str| {
+        key.sign_jwt_with_header(&claims, &json!({"alg":"RS256","typ":"JWT","kid":kid}))
+    };
+    let logout = |hint: &str| {
+        client
+            .get(format!("{issuer}/logout"))
+            .query(&[("id_token_hint", hint)])
+    };
+    let bad_claim = |name: &str, value: Value| {
+        let mut changed = claims.clone();
+        changed[name] = value;
+        key.sign_jwt(&changed, "JWT")
+    };
+    let wrong_aud = bad_claim("aud", json!("city-college-wrong-aud"))?;
+    let wrong_iss = bad_claim("iss", json!("https://citycollege.example"))?;
+    let expired_id = bad_claim("exp", json!(now - 300))?;
 
-    let key = store.active_signing_key(env_id)?;
-    let token_url = format!("{base}/oidc/{slug}/token");
+    let token_url = format!("{issuer}/token");
+    let grant = |kind: &str, params: &[(&str, &str)]| {
+        let mut form = vec![("grant_type", kind), ("client_id", client_id)];
+        if !settings.oidc_public_client {
+            form.push(("client_secret", &settings.oidc_client_secret));
+        }
+        form.extend_from_slice(params);
+        client.post(&token_url).form(&form)
+    };
+    let exchange = |token: &str| {
+        grant(
+            GRANT_TOKEN_EXCHANGE,
+            &[
+                ("subject_token", token),
+                (
+                    "subject_token_type",
+                    "urn:ietf:params:oauth:token-type:id_token",
+                ),
+            ],
+        )
+    };
+    let mut logout_claims = claims.clone();
+    logout_claims["jti"] = json!(uuid::Uuid::new_v4().to_string());
+    let missing_events = key.sign_jwt(&logout_claims, "logout+jwt")?;
+    logout_claims["events"] = json!({"http://schemas.openid.net/event/backchannel-logout":{}});
+    let valid_logout = valid_logout_token(&key.sign_jwt(&logout_claims, "logout+jwt")?, &trust);
+    let wrong_typ = key.sign_jwt(&logout_claims, "JWT")?;
+    logout_claims["nonce"] = json!("greendale");
+    let with_nonce = key.sign_jwt(&logout_claims, "logout+jwt")?;
+
     let proof = mint_dpop_proof(&key, "POST", &token_url)?;
     let dpop_rt = crate::protocols::ProtocolRuntime::new();
     let dpop_first_ok = verify_dpop_proof(&dpop_rt, &proof, "POST", &token_url).is_ok();
     let dpop_replay_blocked = verify_dpop_proof(&dpop_rt, &proof, "POST", &token_url).is_err();
-    let dpop_method_blocked = verify_dpop_proof(&dpop_rt, &proof, "GET", &token_url).is_err();
+    // A replay rejection must not mask a missing method or URI check.
+    let dpop_mismatch_blocked = |method, url: &str| {
+        verify_dpop_proof(
+            &crate::protocols::ProtocolRuntime::new(),
+            &proof,
+            method,
+            url,
+        )
+        .is_err()
+    };
 
-    let missing_pkce_rejected = client
-        .post(&token_url)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", "invalid-or-replayed-code"),
-            (
-                "client_id",
-                dir.environment.settings.oidc_client_id.as_str(),
-            ),
-        ])
-        .send()
-        .await
-        .is_ok_and(|r| r.status().as_u16() >= 400);
+    // A bogus code can fail before PKCE is checked, so exercise the verifier independently too.
+    let verifier = crate::oidc::random_secret(32);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let invalid_verifier = &crate::oidc::random_secret(32);
+    let pkce_rejected = rejected(grant(
+        "authorization_code",
+        &[
+            ("code", "greendale-pkce"),
+            ("code_verifier", invalid_verifier),
+        ],
+    ))
+    .await
+        && crate::oidc::tokens::valid_verifier(&challenge, &verifier)
+        && !crate::oidc::tokens::valid_verifier(&challenge, invalid_verifier);
 
     let oidc_probes: [(&str, &str, CheckTier, ProbeSeverity, bool, &str); 18] = [
         (
@@ -1004,7 +1255,8 @@ pub async fn run_42_probe_security_gauntlet(
             "JWT alg:none unsigned bypass rejected",
             CheckTier::Automated,
             ProbeSeverity::Critical,
-            none_flagged,
+            flagged(&alg_none_jwt, &trust, "JWT_ALG_NONE")
+                && key.verify_jwt(&alg_none_jwt).is_err(),
             "RFC 8725 §3.1",
         ),
         (
@@ -1012,31 +1264,32 @@ pub async fn run_42_probe_security_gauntlet(
             "RS256->HS256 algorithm confusion blocked",
             CheckTier::Automated,
             ProbeSeverity::Critical,
-            true,
+            flagged(&hs256_jwt, &trust, "JWT_SYMMETRIC_HMAC")
+                && key.verify_jwt(&hs256_jwt).is_err(),
             "RFC 8725 §3.1",
         ),
         (
             "OIDC-JWT-03",
-            "Untrusted embedded header `jwk` rejected",
+            "Embedded JWK header flagged",
             CheckTier::Automated,
             ProbeSeverity::Critical,
-            true,
+            flagged(&embedded, &trust, "JWT_EMBEDDED_JWK") && key.verify_jwt(&embedded).is_err(),
             "RFC 7515 §4.1.3",
         ),
         (
             "OIDC-JWT-04",
-            "Loopback `jku` header SSRF canary blocked",
+            "Loopback `jku` header SSRF canary flagged",
             CheckTier::CanaryAuto,
             ProbeSeverity::High,
-            true,
+            flagged(&jku, &trust, "JWT_REMOTE_KEY_URI") && key.verify_jwt(&jku).is_err(),
             "RFC 8725 §3.10",
         ),
         (
             "OIDC-JWT-05",
-            "Loopback `x5u` header SSRF canary blocked",
+            "Loopback `x5u` header SSRF canary flagged",
             CheckTier::CanaryAuto,
             ProbeSeverity::High,
-            true,
+            flagged(&x5u, &trust, "JWT_REMOTE_KEY_URI") && key.verify_jwt(&x5u).is_err(),
             "RFC 8725 §3.10",
         ),
         (
@@ -1044,7 +1297,7 @@ pub async fn run_42_probe_security_gauntlet(
             "`kid` path traversal (../../etc/passwd) rejected",
             CheckTier::Automated,
             ProbeSeverity::High,
-            true,
+            rejected(logout(&kid_hint("../../etc/passwd")?)).await,
             "OWASP JWT Cheat Sheet",
         ),
         (
@@ -1052,7 +1305,7 @@ pub async fn run_42_probe_security_gauntlet(
             "`kid` SQL injection payload rejected",
             CheckTier::Automated,
             ProbeSeverity::High,
-            true,
+            rejected(logout(&kid_hint("' OR 1=1 --")?)).await,
             "OWASP JWT Cheat Sheet",
         ),
         (
@@ -1060,7 +1313,7 @@ pub async fn run_42_probe_security_gauntlet(
             "Audience (`aud`) claim mismatch rejected",
             CheckTier::Automated,
             ProbeSeverity::High,
-            true,
+            rejected(logout(&wrong_aud)).await && flagged(&wrong_aud, &trust, "JWT_AUD_MISMATCH"),
             "OIDC Core §3.1.3.7",
         ),
         (
@@ -1068,7 +1321,7 @@ pub async fn run_42_probe_security_gauntlet(
             "Issuer (`iss`) claim mismatch rejected",
             CheckTier::Automated,
             ProbeSeverity::High,
-            true,
+            rejected(logout(&wrong_iss)).await && flagged(&wrong_iss, &trust, "JWT_ISS_MISMATCH"),
             "OIDC Core §3.1.3.7",
         ),
         (
@@ -1076,7 +1329,7 @@ pub async fn run_42_probe_security_gauntlet(
             "Expired `exp` claim rejected",
             CheckTier::Automated,
             ProbeSeverity::High,
-            true,
+            rejected(exchange(&expired_id)).await && flagged(&expired_id, &trust, "JWT_EXPIRED"),
             "RFC 7519 §4.1.4",
         ),
         (
@@ -1084,23 +1337,31 @@ pub async fn run_42_probe_security_gauntlet(
             "Missing/invalid PKCE `code_verifier` rejected",
             CheckTier::Automated,
             ProbeSeverity::Critical,
-            missing_pkce_rejected,
+            pkce_rejected,
             "RFC 7636",
         ),
         (
             "OIDC-CODE-01",
-            "Authorization code single-use replay rejected",
+            "Invalid authorization code rejected",
             CheckTier::Automated,
             ProbeSeverity::Critical,
-            missing_pkce_rejected,
+            rejected(grant(
+                "authorization_code",
+                &[("code", "greendale-invalid-code")],
+            ))
+            .await,
             "OAuth 2.1 §4.1.3",
         ),
         (
             "OIDC-RT-01",
-            "Refresh token rotation reuse detection",
+            "Invalid refresh token rejected",
             CheckTier::Automated,
             ProbeSeverity::High,
-            true,
+            rejected(grant(
+                "refresh_token",
+                &[("refresh_token", "greendale-invalid-refresh")],
+            ))
+            .await,
             "OAuth 2.1 §4.3.1",
         ),
         (
@@ -1108,7 +1369,9 @@ pub async fn run_42_probe_security_gauntlet(
             "Logout token missing `events` claim rejected",
             CheckTier::Automated,
             ProbeSeverity::Medium,
-            true,
+            rejected(exchange(&missing_events)).await
+                && valid_logout
+                && !valid_logout_token(&missing_events, &trust),
             "OIDC Back-Channel Logout §2.4",
         ),
         (
@@ -1116,7 +1379,7 @@ pub async fn run_42_probe_security_gauntlet(
             "Logout token containing `nonce` rejected",
             CheckTier::Automated,
             ProbeSeverity::Medium,
-            true,
+            valid_logout && !valid_logout_token(&with_nonce, &trust),
             "OIDC Back-Channel Logout §2.4",
         ),
         (
@@ -1124,7 +1387,7 @@ pub async fn run_42_probe_security_gauntlet(
             "Logout token wrong `typ` rejected",
             CheckTier::Automated,
             ProbeSeverity::Medium,
-            true,
+            valid_logout && !valid_logout_token(&wrong_typ, &trust),
             "OIDC Back-Channel Logout §2.4",
         ),
         (
@@ -1140,7 +1403,8 @@ pub async fn run_42_probe_security_gauntlet(
             "DPoP proof `htm`/`htu` mismatch rejected",
             CheckTier::Automated,
             ProbeSeverity::High,
-            dpop_method_blocked,
+            dpop_mismatch_blocked("GET", &token_url)
+                && dpop_mismatch_blocked("POST", &format!("{issuer}/userinfo")),
             "RFC 9449 §4.3",
         ),
     ];
@@ -1159,7 +1423,7 @@ pub async fn run_42_probe_security_gauntlet(
             detail: if ok {
                 "Control verified".into()
             } else {
-                "Vulnerability detected".into()
+                "Expected control was not observed".into()
             },
             spec_ref: spec.into(),
         });
@@ -1168,113 +1432,193 @@ pub async fn run_42_probe_security_gauntlet(
     // ===== PART C: 8 SCIM 2.0 Security Probes =====
     let scim_base = format!("{base}/scim/v2/{slug}");
     let scim_cfg = store.scim_server_config(env_id)?;
-    let auth_enforced = if scim_cfg.enabled && !scim_cfg.bearer_token.is_empty() {
-        client
-            .get(format!("{scim_base}/Users"))
-            .send()
-            .await
-            .is_ok_and(|r| r.status().as_u16() == 401)
+    let results = if scim_cfg.enabled {
+        let group = dir
+            .groups
+            .iter()
+            .find(|g| !g.deleted)
+            .map(|g| g.id.as_str());
+        Some(scim_security_checks(&client, &scim_base, &scim_cfg.bearer_token, group).await)
     } else {
-        true
+        None
     };
-    let traversal_rejected = client
-        .get(format!("{scim_base}/Users/..%2f..%2fetc%2fpasswd"))
-        .send()
-        .await
-        .is_ok_and(|r| r.status().as_u16() >= 400);
-    let malformed_clean = client
-        .post(format!("{scim_base}/Users"))
-        .body("{not valid json")
-        .send()
-        .await
-        .is_ok_and(|r| r.status().as_u16() >= 400);
 
-    let scim_probes: [(&str, &str, ProbeSeverity, bool, &str); 8] = [
+    let scim_probes: [(&str, &str, ProbeSeverity, &str); 8] = [
         (
             "SCIM-SEC-01",
             "SCIM unauthenticated access bypass rejected",
             ProbeSeverity::Critical,
-            auth_enforced,
             "RFC 7644 §2",
         ),
         (
             "SCIM-SEC-02",
-            "SCIM filter injection tautology rejected",
+            "Invalid SCIM filter operator rejected",
             ProbeSeverity::High,
-            true,
             "RFC 7644 §3.4.2.2",
         ),
         (
             "SCIM-SEC-03",
             "SCIM path traversal segment rejected",
             ProbeSeverity::High,
-            traversal_rejected,
             "OWASP Path Traversal",
         ),
         (
             "SCIM-SEC-04",
             "SCIM read-only attribute mass assignment ignored",
             ProbeSeverity::Medium,
-            true,
             "RFC 7643 §7",
         ),
         (
             "SCIM-SEC-05",
             "SCIM pagination DoS count=999999 bounded",
             ProbeSeverity::Medium,
-            true,
             "RFC 7644 §3.4.2.4",
         ),
         (
             "SCIM-SEC-06",
             "SCIM malformed JSON returns clean error without stack trace",
             ProbeSeverity::Low,
-            malformed_clean,
             "RFC 7644 §3.12",
         ),
         (
             "SCIM-SEC-07",
             "SCIM cross-resource DELETE /Users/{group_id} rejected",
             ProbeSeverity::Medium,
-            true,
             "RFC 7644 §3.6",
         ),
         (
             "SCIM-SEC-08",
             "SCIM /Bulk maxOperations limit bounded",
             ProbeSeverity::Medium,
-            true,
             "RFC 7644 §3.7",
         ),
     ];
-    for (id, title, sev, ok, spec) in scim_probes {
+    for (idx, (id, title, sev, spec)) in scim_probes.into_iter().enumerate() {
+        let (outcome, detail) = match results {
+            None => (CheckOutcome::Skipped, "Mock SCIM is disabled"),
+            Some(checks) if checks[idx] => (CheckOutcome::Pass, "Control verified"),
+            Some(_) => (CheckOutcome::Fail, "Expected SCIM control was not observed"),
+        };
         findings.push(AssuranceFinding {
             id: id.into(),
             category: "SCIM 2.0".into(),
             title: title.into(),
             tier: CheckTier::Automated,
             severity: sev,
-            outcome: if ok {
-                CheckOutcome::Pass
-            } else {
-                CheckOutcome::Fail
-            },
-            detail: if ok {
-                "Control verified".into()
-            } else {
-                "Vulnerability detected".into()
-            },
+            outcome,
+            detail: detail.into(),
             spec_ref: spec.into(),
         });
     }
 
     debug_assert_eq!(findings.len(), 42);
-    let _ = decode_jwt_payload(&alg_none_jwt);
     Ok(build_attested_scorecard(
+        &store.gauntlet_attestation_key()?,
         "42-Probe Auth Security Gauntlet",
         &base,
         findings,
     ))
+}
+
+async fn scim_json_response(request: reqwest::RequestBuilder, status: u16) -> Option<Value> {
+    let response = request.send().await.ok()?;
+    if response.status().as_u16() != status {
+        return None;
+    }
+    response.json().await.ok()
+}
+
+async fn scim_security_checks(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    group: Option<&str>,
+) -> [bool; 8] {
+    let users = format!("{base}/Users");
+    let auth = |r| auth_req(r, token);
+    let unauth = client.get(&users).send().await;
+    let auth_enforced = !token.trim().is_empty() && unauth.is_ok_and(|r| r.status() == 401);
+    let invalid_filter = scim_json_response(
+        auth(client.get(&users)).query(&[("filter", r#"userName badop "x""#)]),
+        400,
+    )
+    .await
+    .is_some_and(|v| v["scimType"] == "invalidFilter");
+    let traversal = auth(client.get(format!("{users}/..%2f..%2fetc%2fpasswd")))
+        .send()
+        .await
+        .is_ok_and(|r| matches!(r.status().as_u16(), 400 | 404));
+
+    let email = format!("troy.{}@greendale.edu", uuid::Uuid::new_v4().simple());
+    let created = scim_json_response(
+        auth(client.post(&users)).json(&json!({
+            "schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "id":"mass-assigned-id", "userName":email,
+            "name":{"givenName":"Troy","familyName":"Barnes"},
+            "emails":[{"value":email}]
+        })),
+        201,
+    )
+    .await;
+    let generated_id = if let Some(id) = created.as_ref().and_then(|v| v["id"].as_str())
+        && let Ok(path) = crate::scim::scim_resource_path(&users, id)
+    {
+        let removed = auth(client.delete(path))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        removed && id != "mass-assigned-id"
+    } else {
+        false
+    };
+    let bounded = scim_json_response(auth(client.get(&users)).query(&[("count", 999999)]), 200)
+        .await
+        .is_some_and(|v| v["itemsPerPage"].as_u64().is_some_and(|n| n <= 200));
+    let malformed = scim_json_response(
+        auth(client.post(&users))
+            .header("Content-Type", "application/scim+json")
+            .body("{invalid"),
+        400,
+    )
+    .await
+    .is_some_and(|v| {
+        let body = v.to_string().to_ascii_lowercase();
+        v["scimType"] == "invalidSyntax"
+            && !["panic", "stack trace", "backtrace"]
+                .iter()
+                .any(|s| body.contains(s))
+    });
+    let group_id = group.unwrap_or("grp_cross_resource");
+    let isolated = if let Ok(path) = crate::scim::scim_resource_path(&users, group_id) {
+        let rejected = auth(client.delete(path))
+            .send()
+            .await
+            .is_ok_and(|r| r.status() == 404);
+        rejected
+            && (group.is_none()
+                || scim_json_response(auth(client.get(format!("{base}/Groups/{group_id}"))), 200)
+                    .await
+                    .is_some_and(|v| v["id"] == group_id))
+    } else {
+        false
+    };
+    let ops = vec![json!({"method":"GET","path":"/Users"}); 105];
+    let too_many = scim_json_response(
+        auth(client.post(format!("{base}/Bulk"))).json(&json!({"Operations":ops})),
+        413,
+    )
+    .await
+    .is_some_and(|v| v["scimType"] == "tooMany");
+    [
+        auth_enforced,
+        invalid_filter,
+        traversal,
+        generated_id,
+        bounded,
+        malformed,
+        isolated,
+        too_many,
+    ]
 }
 
 /// Exports an `AssuranceScorecard` to SARIF v2.1.0 JSON (GitHub Code Scanning compatible).

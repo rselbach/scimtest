@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use axum::{
-    Form, Json, Router,
+    Json, Router,
+    body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     middleware,
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use super::{ApiState, keys, oidc};
 use crate::{
     Error,
-    oidc::ProtocolError,
+    oidc::{ProtocolError, tokens::authenticate_client},
     protocols::{
         GRANT_DEVICE_CODE, GRANT_TOKEN_EXCHANGE, cimd_document, protected_resource_metadata,
     },
@@ -74,7 +75,9 @@ async fn as_metadata(
             dir.environment.slug
         );
         let mut doc = crate::oidc::discovery(&dir.environment, &issuer);
-        doc["registration_endpoint"] = json!(format!("{issuer}/register"));
+        if !state.tunneled {
+            doc["registration_endpoint"] = json!(format!("{issuer}/register"));
+        }
         doc["pushed_authorization_request_endpoint"] = json!(format!("{issuer}/par"));
         doc["device_authorization_endpoint"] = json!(format!("{issuer}/device_authorization"));
         doc["dpop_signing_alg_values_supported"] = json!(["RS256", "EdDSA"]);
@@ -130,8 +133,19 @@ struct DcrRequest {
 async fn dcr_register(
     State(state): State<ApiState>,
     Path(slug): Path<String>,
-    Json(req): Json<DcrRequest>,
+    body: Result<Json<DcrRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Response, ProtocolError> {
+    if state.tunneled {
+        return Err(ProtocolError {
+            status: 403,
+            ..ProtocolError::new(
+                "access_denied",
+                "dynamic client registration is not available through the public tunnel",
+            )
+        });
+    }
+    let Json(req) =
+        body.map_err(|_| ProtocolError::new("invalid_request", "invalid registration metadata"))?;
     let store = state.store.clone();
     let identity = state.identity.clone();
     let created = tokio::task::spawn_blocking(move || -> Result<Value, ProtocolError> {
@@ -188,35 +202,30 @@ async fn cimd_json(
 async fn par_endpoint(
     State(state): State<ApiState>,
     Path(slug): Path<String>,
-    Form(form): Form<HashMap<String, String>>,
+    headers: HeaderMap,
+    bytes: Bytes,
 ) -> Result<Response, ProtocolError> {
-    let store = state.store.clone();
-    let protocols = state.identity.protocols();
-    let resp = tokio::task::spawn_blocking(move || -> Result<Value, ProtocolError> {
-        let dir = store.directory_by_slug(&slug)?;
-        if !dir.environment.settings.supports_oidc() {
-            return Err(Error::NotFound("OIDC environment").into());
-        }
-        let client_id = form
-            .get("client_id")
-            .cloned()
-            .unwrap_or_else(|| dir.environment.settings.oidc_client_id.clone());
-        let expected_client = &dir.environment.settings.oidc_client_id;
-        let known_dcr = store.find_dcr_client(&dir.environment.id, &client_id)?;
-        if client_id != *expected_client && known_dcr.is_none() {
+    let mut form = oidc::form(&headers, &bytes)?;
+    let resp = oidc::protocol(state, move |identity, store| {
+        let dir = identity.directory(&slug)?;
+        let client = authenticate_client(&dir, &store, &form, &oidc::authorization(&headers))?;
+        if form.contains_key("request_uri") {
             return Err(ProtocolError::new(
-                "invalid_client",
-                "Unknown client_id for PAR request",
+                "invalid_request",
+                "request_uri is not allowed in PAR",
             ));
         }
-        let entry = protocols.store_par(&dir.environment.id, &client_id, form);
+        form.remove("client_secret");
+        form.insert("client_id".into(), client.client_id.clone());
+        let entry = identity
+            .protocols()
+            .store_par(&dir.environment.id, &client.client_id, form);
         Ok(json!({
             "request_uri": entry.request_uri,
             "expires_in": 90,
         }))
     })
-    .await
-    .map_err(|_| ProtocolError::new("server_error", "task failed"))??;
+    .await?;
     Ok((StatusCode::CREATED, Json(resp)).into_response())
 }
 
@@ -224,30 +233,24 @@ async fn device_authorization(
     State(state): State<ApiState>,
     Path(slug): Path<String>,
     headers: HeaderMap,
-    Form(form): Form<HashMap<String, String>>,
+    bytes: Bytes,
 ) -> Result<Json<Value>, ProtocolError> {
+    let form = oidc::form(&headers, &bytes)?;
     let base = keys::effective_base(&state.store, &state.tunnel, &state.host, &headers)?;
-    let store = state.store.clone();
-    let protocols = state.identity.protocols();
-    let identity = state.identity.clone();
-    let val = tokio::task::spawn_blocking(move || -> Result<Value, ProtocolError> {
-        let dir = store.directory_by_slug(&slug)?;
-        if !dir.environment.settings.supports_oidc() {
-            return Err(Error::NotFound("OIDC environment").into());
-        }
-        let client_id = form
-            .get("client_id")
-            .map(String::as_str)
-            .unwrap_or(&dir.environment.settings.oidc_client_id);
+    let val = oidc::protocol(state, move |identity, store| {
+        let dir = identity.directory(&slug)?;
+        let client = authenticate_client(&dir, &store, &form, &oidc::authorization(&headers))?;
+        client.require_grant(GRANT_DEVICE_CODE)?;
         let scope = form.get("scope").map(String::as_str).unwrap_or("");
         let resource = form.get("resource").map(String::as_str).unwrap_or("");
-        let grant = protocols.start_device_grant(
+        let grant = identity.protocols().start_device_grant(
             &dir.environment.id,
             &dir.environment.slug,
-            client_id,
+            &client.client_id,
             scope,
             resource,
         );
+        identity.notify_changed();
         let verify_uri = format!(
             "{}/oidc/{}/device",
             base.trim_end_matches('/'),
@@ -262,32 +265,34 @@ async fn device_authorization(
             "interval": 5,
         }))
     })
-    .await
-    .map_err(|_| ProtocolError::new("server_error", "task failed"))??;
-    identity.notify_changed();
+    .await?;
     Ok(Json(val))
 }
 
 async fn device_verification_page(
+    State(state): State<ApiState>,
     Path(slug): Path<String>,
     Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    let code = query.get("user_code").cloned().unwrap_or_default();
-    let safe_code = code
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+) -> Result<Response, ProtocolError> {
+    let slug = oidc::protocol(state, move |identity, _| {
+        Ok(oidc::escape(&identity.directory(&slug)?.environment.slug))
+    })
+    .await?;
+    let safe_code = oidc::escape(
+        query
+            .get("user_code")
+            .map(String::as_str)
+            .unwrap_or_default(),
+    );
     let body = format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>Device Verification · scimtest</title>
 <style>body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#111215;color:#e5e7eb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;}}.card{{background:#181a1f;border:1px solid #2b2f38;border-radius:12px;padding:28px 32px;max-width:460px;}}code{{background:#232730;padding:4px 8px;border-radius:6px;font-size:18px;letter-spacing:1.5px;}}</style></head>
 <body><div class="card"><h2>Device Verification ({slug})</h2><p>User code: <code>{safe_code}</code></p><p>Approve, deny, or throttle this device request directly from the <strong>Modern Auth → Device Flow</strong> card in scimtest Desktop.</p></div></body></html>"#
     );
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        Html(body),
-    )
-        .into_response()
+    let mut response = Html(body).into_response();
+    oidc::apply_security_headers(&mut response);
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, axum::http::HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"));
+    Ok(response)
 }
 
 async fn ssf_configuration(
@@ -322,21 +327,25 @@ struct SsfPollRequest {
 async fn ssf_poll(
     State(state): State<ApiState>,
     Path(slug): Path<String>,
-    Json(req): Json<SsfPollRequest>,
+    headers: HeaderMap,
+    body: Result<Json<SsfPollRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, ProtocolError> {
-    let store = state.store.clone();
-    let ssf = state.identity.ssf();
-    let identity = state.identity.clone();
-    let val = tokio::task::spawn_blocking(move || -> Result<Value, ProtocolError> {
-        let dir = store.directory_by_slug(&slug)?;
+    oidc::protocol(state.clone(), move |identity, store| {
+        let dir = identity.directory(&slug)?;
+        if !store.ssf_config(&dir.environment.id)?.enabled {
+            return Err(Error::NotFound("SSF").into());
+        }
+        identity.authorize_ssf_poll(
+            &dir,
+            &oidc::authorization(&headers),
+            &oidc::issuer(&state, &headers, &slug)?,
+        )?;
+        let Json(req) =
+            body.map_err(|_| ProtocolError::new("invalid_request", "invalid SSF poll body"))?;
+        let ssf = identity.ssf();
         let (sets, more) = ssf.poll(&dir.environment.id, &req.ack, req.max_events.unwrap_or(20));
-        Ok(json!({
-            "sets": sets,
-            "moreAvailable": more,
-        }))
+        identity.notify_changed();
+        Ok(Json(json!({"sets": sets, "moreAvailable": more})))
     })
     .await
-    .map_err(|_| ProtocolError::new("server_error", "task failed"))??;
-    identity.notify_changed();
-    Ok(Json(val))
 }

@@ -76,11 +76,16 @@ impl Server {
 }
 
 impl State {
-    pub fn public_host(&self, host: &str) -> bool {
-        network::host_allowed(host, &self.config.domain)
+    pub fn public_host(&self, host: &str, peer: SocketAddr) -> bool {
+        network::host_allowed(host, &self.config.domain, peer, self.config.behind_proxy)
     }
-    pub fn dashboard_host(&self, host: &str) -> bool {
-        network::host_allowed(host, &self.config.dashboard_domain)
+    pub fn dashboard_host(&self, host: &str, peer: SocketAddr) -> bool {
+        network::host_allowed(
+            host,
+            &self.config.dashboard_domain,
+            peer,
+            self.config.behind_proxy,
+        )
     }
 
     pub fn tunnel_for(&self, escaped_path: &str) -> Option<Arc<Tunnel>> {
@@ -126,41 +131,25 @@ async fn dispatch(
     let start = Instant::now();
     let path = request.uri().path().to_owned();
     let method = request.method().to_string();
-    let host = request
-        .headers()
-        .get("host")
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| {
-            request
-                .uri()
-                .authority()
-                .map(|authority| authority.as_str())
-        })
-        .unwrap_or("")
-        .to_owned();
-    let tunnel = state
-        .public_host(&host)
-        .then(|| state.tunnel_for(&path))
-        .flatten();
-    let server_page = if state.public_host(&host) {
-        tunnel.is_none()
-    } else {
-        state.dashboard_host(&host)
-    };
+    let host = network::request_host(&request).to_owned();
+    let public_host = state.public_host(&host, peer);
+    let dashboard_host = state.dashboard_host(&host, peer);
+    let tunnel = public_host.then(|| state.tunnel_for(&path)).flatten();
+    let server_page = (public_host || dashboard_host) && tunnel.is_none();
     let mut response = match path.as_str() {
         "/healthz" | "/ready" => json_response(json!({"status":"ok"})),
-        "/api/metrics" if state.dashboard_host(&host) => json_response(json!({
+        "/api/metrics" if dashboard_host => json_response(json!({
             "requests_total":state.requests_total.load(Ordering::Relaxed),
             "tunnels_active":lock(&state.tunnels).len(),"tunnels_total":state.tunnels_total.load(Ordering::Relaxed)})),
         path if path == state.config.connect_path => {
-            if !state.public_host(&host) {
+            if !public_host {
                 not_found()
             } else {
                 crate::registration::upgrade(state.clone(), request, peer, start).await
             }
         }
-        "/api/enroll/status" if state.public_host(&host) => state.enrollment_status(&request),
-        "/login/github" if state.dashboard_host(&host) => {
+        "/api/enroll/status" if public_host => state.enrollment_status(&request),
+        "/login/github" if dashboard_host => {
             state.begin_oauth(&request, peer, None).unwrap_or_else(|_| {
                 error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -168,15 +157,11 @@ async fn dispatch(
                 )
             })
         }
-        "/auth/github/callback" if state.dashboard_host(&host) => {
-            state.oauth_callback(request).await
-        }
-        "/enroll" if state.dashboard_host(&host) => state.enrollment_page(request, peer).await,
-        "/enroll/browser" if state.dashboard_host(&host) => {
-            state.enrollment_handoff(&request, peer)
-        }
-        "/enroll/replace" if state.dashboard_host(&host) => state.replace_enrollment(request).await,
-        path if state.dashboard_host(&host)
+        "/auth/github/callback" if dashboard_host => state.oauth_callback(request).await,
+        "/enroll" if dashboard_host => state.enrollment_page(request, peer).await,
+        "/enroll/browser" if dashboard_host => state.enrollment_handoff(&request, peer),
+        "/enroll/replace" if dashboard_host => state.replace_enrollment(request, peer).await,
+        path if dashboard_host
             && (path == "/logout"
                 || path == "/dashboard"
                 || crate::config::MANAGEMENT_PATHS.contains(&path)
@@ -184,7 +169,7 @@ async fn dispatch(
         {
             state.dashboard(request).await
         }
-        "/" if state.dashboard_host(&host) => {
+        "/" if dashboard_host => {
             let mut response = text_response(
                 StatusCode::OK,
                 "text/html; charset=utf-8",
@@ -201,7 +186,7 @@ async fn dispatch(
             );
             response
         }
-        "/" if state.public_host(&host) => {
+        "/" if public_host => {
             let mut response = text_response(
                 StatusCode::OK,
                 "text/html; charset=utf-8",

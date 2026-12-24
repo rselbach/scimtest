@@ -1,11 +1,113 @@
-use super::oidc::escape;
+use super::{
+    ApiState, keys,
+    oidc::{self, escape},
+};
 use crate::{
     model::{Directory, User},
-    oidc::{ChooserOptions, Parameters},
+    oidc::{ChooserOptions, Parameters, ProtocolError},
+};
+use axum::{
+    http::{HeaderMap, HeaderValue, header},
+    response::{Html, IntoResponse, Response},
 };
 
-pub(super) fn chooser(
-    title: &str,
+const INTERACTIVE: [&str; 4] = ["user_id", "login_identifier", "continue_session", "deny"];
+
+pub(super) fn merge_submission(values: &mut Parameters, form: Parameters) {
+    // SAML forms must preserve signed query parameters. A choice supplied
+    // on the original GET must never override the button the user pressed.
+    if INTERACTIVE.iter().any(|key| form.contains_key(*key)) {
+        for key in INTERACTIVE {
+            values.remove(key);
+        }
+    }
+    values.extend(form);
+}
+
+pub(super) fn verify_submission(
+    state: &ApiState,
+    slug: &str,
+    flow: &str,
+    headers: &HeaderMap,
+    values: &Parameters,
+) -> Result<(), ProtocolError> {
+    if !INTERACTIVE.iter().any(|key| values.contains_key(*key)) {
+        return Ok(());
+    }
+    let forbidden = || ProtocolError {
+        status: 403,
+        ..ProtocolError::new("access_denied", "invalid chooser submission")
+    };
+    if headers.get_all("sec-fetch-site").iter().any(|v| {
+        v.to_str()
+            .map_or(true, |s| s.eq_ignore_ascii_case("cross-site"))
+    }) {
+        return Err(forbidden());
+    }
+    if headers.contains_key(header::ORIGIN) {
+        let base = keys::effective_base(&state.store, &state.tunnel, &state.host, headers)?;
+        let origin = url::Url::parse(&base)
+            .map_err(|_| forbidden())?
+            .origin()
+            .ascii_serialization();
+        let local = format!("http://{}", state.host);
+        for value in headers.get_all(header::ORIGIN) {
+            let supplied = value.to_str().map_err(|_| forbidden())?;
+            if supplied != origin && (state.tunneled || supplied != local) {
+                return Err(forbidden());
+            }
+        }
+    }
+    let token = values.get("csrf_token").ok_or_else(forbidden)?;
+    let environment = state.store.directory_by_slug(slug)?.environment;
+    let cookie = oidc::cookie_value(headers, &format!("scimtest_csrf_{}", environment.slug));
+    if !state
+        .identity
+        .consume_chooser_csrf(&environment.id, flow, &cookie, token)?
+    {
+        return Err(forbidden());
+    }
+    Ok(())
+}
+
+pub(super) fn render(
+    state: &ApiState,
+    flow: &'static str,
+    headers: &HeaderMap,
+    directory: &Directory,
+    values: &Parameters,
+    mut options: ChooserOptions,
+) -> Result<Response, ProtocolError> {
+    let name = format!("scimtest_csrf_{}", directory.environment.slug);
+    let mut binding = oidc::cookie_value(headers, &name);
+    let fresh = binding.len() != 43
+        || !binding
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    if fresh {
+        binding = crate::oidc::random_secret(32);
+    }
+    options.csrf_token =
+        state
+            .identity
+            .issue_chooser_csrf(&directory.environment.id, flow, &binding)?;
+    let mut response = Html(chooser(flow, directory, values, &options)).into_response();
+    oidc::apply_security_headers(&mut response);
+    if fresh {
+        let path = oidc::cookie_path(state);
+        let secure = if state.tunneled { "; Secure" } else { "" };
+        let cookie = format!("{name}={binding}; Path={path}; HttpOnly; SameSite=Lax{secure}");
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&cookie)
+                .map_err(|_| ProtocolError::new("server_error", "invalid chooser cookie"))?,
+        );
+    }
+    Ok(response)
+}
+
+fn chooser(
+    flow: &str,
     directory: &Directory,
     values: &Parameters,
     options: &ChooserOptions,
@@ -25,11 +127,19 @@ pub(super) fn chooser(
     }
     let environment = &directory.environment;
     let identifier = environment.settings.chooser_mode == "identifier";
-    let title = escape(title);
+    // SAML redirect signatures cover the query. OIDC PAR handles have
+    // already been redeemed, so submit only the resolved form.
+    let (title, action) = if flow == "saml" {
+        ("SAML sign-in", "")
+    } else {
+        ("OIDC sign-in", "authorize")
+    };
     let app_name = escape(&environment.name);
-    // Keep the public URL prefix and the original signed query when submitting.
-    let action = "";
-    let hidden = hidden(values);
+    let hidden = format!(
+        "<input type=\"hidden\" name=\"csrf_token\" value=\"{}\">{}",
+        escape(&options.csrf_token),
+        hidden(values)
+    );
     let mut html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · {app_name}</title><style>{}</style></head><body><main><header><h1>{title}</h1><p>{app_name}</p>",
         include_str!("chooser.css"),
@@ -103,13 +213,11 @@ fn hidden(values: &Parameters) -> String {
     let mut fields = values
         .iter()
         .filter(|(key, _)| {
-            ![
-                "user_id",
-                "login_identifier",
-                "authn_strength",
-                "continue_session",
-            ]
-            .contains(&key.as_str())
+            !INTERACTIVE.contains(&key.as_str())
+                && !matches!(
+                    key.as_str(),
+                    "authn_strength" | "csrf_token" | "client_secret"
+                )
         })
         .collect::<Vec<_>>();
     fields.sort_by_key(|(key, _)| *key);

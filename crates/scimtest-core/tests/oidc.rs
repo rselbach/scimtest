@@ -1,3 +1,4 @@
+mod chooser;
 use axum::{
     Router,
     body::Body,
@@ -139,14 +140,8 @@ impl Fixture {
     async fn code(&self, extra: &[(&str, String)]) -> (String, String) {
         let mut values = self.values();
         values.extend_from_slice(extra);
-        let (status, headers, _) = send(
-            &self.app,
-            "GET",
-            &format!("/oidc/greendale/authorize?{}", encode(&values)),
-            "",
-            &[],
-        )
-        .await;
+        let (status, headers, _) =
+            chooser::submit(&self.app, "/oidc/greendale/authorize", &encode(&values), "").await;
         assert_eq!(status, StatusCode::FOUND);
         let location = url::Url::parse(headers["location"].to_str().unwrap()).unwrap();
         let code = location
@@ -1011,4 +1006,105 @@ async fn oauth_basic_credentials_decode_special_characters() {
     .await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     assert!(parse(&body)["access_token"].is_string());
+}
+
+#[tokio::test]
+async fn dpop_binds_standard_tokens_refresh_exchange_and_userinfo() {
+    use scimtest_core::{
+        protocols::{GRANT_TOKEN_EXCHANGE, mint_dpop_proof, mint_dpop_proof_with_ath},
+        signing::SigningKey,
+    };
+    let f = Fixture::new(false, true);
+    let key = f.store.active_signing_key(&f.id).unwrap();
+    let wrong =
+        SigningKey::generate("abed".into(), Default::default(), chrono::Utc::now()).unwrap();
+    let token_url = format!("http://{HOST}/oidc/greendale/token");
+    let info_url = format!("http://{HOST}/oidc/greendale/userinfo");
+    let (code, _) = f.code(&[]).await;
+    let mut form = f.credentials();
+    form.extend([
+        ("grant_type", "authorization_code".into()),
+        ("code", code),
+        ("redirect_uri", CALLBACK.into()),
+    ]);
+    let (status, _, body) = send(
+        &f.app,
+        "POST",
+        "/oidc/greendale/token",
+        &encode(&form),
+        &[("DPoP", mint_dpop_proof(&key, "POST", &token_url).unwrap())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tokens = parse(&body);
+    assert_eq!(tokens["token_type"], "DPoP");
+    let token = tokens["access_token"].as_str().unwrap();
+    let claims = key.verify_jwt(token).unwrap();
+    assert!(claims["cnf"]["jkt"].is_string());
+    let mut inspect = f.credentials();
+    inspect.push(("token", token.into()));
+    let (_, active) = f.post("/oidc/greendale/introspect", inspect).await;
+    assert_eq!(active["token_type"], "DPoP");
+    assert_eq!(active["cnf"], claims["cnf"]);
+    assert_eq!(f.info(token).await.0, StatusCode::UNAUTHORIZED);
+    let auth = ("Authorization", format!("DPoP {token}"));
+    for proof in [
+        None,
+        Some(mint_dpop_proof(&key, "GET", &info_url).unwrap()),
+        Some(mint_dpop_proof_with_ath(&wrong, "GET", &info_url, Some(token)).unwrap()),
+        Some(mint_dpop_proof_with_ath(&key, "GET", &info_url, Some("Abed")).unwrap()),
+    ] {
+        let mut headers = vec![auth.clone()];
+        if let Some(proof) = proof {
+            headers.push(("dpop", proof));
+        }
+        let (status, _, body) = send(&f.app, "GET", "/oidc/greendale/userinfo", "", &headers).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(parse(&body)["error"], "invalid_token");
+    }
+    for method in ["GET", "POST"] {
+        let proof = mint_dpop_proof_with_ath(&key, method, &info_url, Some(token)).unwrap();
+        let (status, _, body) = send(
+            &f.app,
+            method,
+            "/oidc/greendale/userinfo",
+            "",
+            &[auth.clone(), ("dpop", proof)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(parse(&body)["sub"], f.user);
+    }
+    for (kind, field, value) in [
+        (GRANT_TOKEN_EXCHANGE, "subject_token", token),
+        (
+            "refresh_token",
+            "refresh_token",
+            tokens["refresh_token"].as_str().unwrap(),
+        ),
+    ] {
+        let mut form = f.credentials();
+        form.extend([("grant_type", kind.into()), (field, value.into())]);
+        for signer in [None, Some(&wrong), Some(&key)] {
+            let headers = signer
+                .map(|signer| vec![("dpop", mint_dpop_proof(signer, "POST", &token_url).unwrap())])
+                .unwrap_or_default();
+            let (status, _, body) = send(
+                &f.app,
+                "POST",
+                "/oidc/greendale/token",
+                &encode(&form),
+                &headers,
+            )
+            .await;
+            let result = parse(&body);
+            if status == StatusCode::OK {
+                assert_eq!(signer.unwrap().stored.kid, key.stored.kid);
+                assert_eq!(jwt(&result["access_token"])["cnf"], claims["cnf"]);
+            } else {
+                assert!(signer.is_none_or(|s| s.stored.kid != key.stored.kid));
+                assert_eq!(result["error"], "invalid_dpop_proof");
+            }
+        }
+    }
 }

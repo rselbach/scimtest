@@ -147,8 +147,8 @@ impl Identity {
         let mut memory = self.memory()?;
         memory.prune(Utc::now());
         let before = memory.access.len() + memory.refresh.len();
-        memory.access.retain(|_, token| {
-            token.grant.environment != id || !user.is_empty() && token.grant.user != user
+        memory.revoke_access(|_, token| {
+            token.grant.environment == id && (user.is_empty() || token.grant.user == user)
         });
         memory.refresh.retain(|_, token| {
             token.grant.environment != id || !user.is_empty() && token.grant.user != user

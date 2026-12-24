@@ -95,8 +95,6 @@ pub async fn playground(
         ),
         ("state".into(), state.clone()),
         ("nonce".into(), nonce),
-        ("user_id".into(), input.user_id),
-        ("login_identifier".into(), input.login_identifier),
     ]);
     if !input.authn_strength.trim().is_empty() {
         values.insert("authn_strength".into(), input.authn_strength.trim().into());
@@ -134,6 +132,34 @@ pub async fn playground(
         .send()
         .await
         .map_err(http_error)?;
+    let response = if response.status().is_success() {
+        let missing = || ProtocolError::new("server_error", "missing chooser credentials");
+        let cookie = response
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .ok_or_else(missing)?
+            .to_owned();
+        let page = read(response, 4 << 20).await?;
+        let csrf = std::str::from_utf8(&page)
+            .ok()
+            .and_then(|html| html.split_once("name=\"csrf_token\" value=\""))
+            .and_then(|(_, rest)| rest.split('"').next())
+            .ok_or_else(missing)?;
+        values.insert("csrf_token".into(), csrf.to_owned());
+        values.insert("user_id".into(), input.user_id);
+        values.insert("login_identifier".into(), input.login_identifier);
+        client
+            .post(format!("{prefix}/authorize"))
+            .header("cookie", cookie)
+            .form(&values)
+            .send()
+            .await
+            .map_err(http_error)?
+    } else {
+        response
+    };
     let mut result = json!({"authorize_status":response.status().as_u16(),"state":state});
     let location = response
         .headers()

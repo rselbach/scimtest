@@ -1,4 +1,7 @@
-use axum::http::HeaderMap;
+use axum::{
+    extract::Request,
+    http::{HeaderMap, uri::Authority},
+};
 use ipnet::IpNet;
 use std::{
     collections::BTreeMap,
@@ -26,8 +29,38 @@ pub(crate) fn same_host(a: &str, b: &str) -> bool {
     hostname(a) == hostname(b)
 }
 
-pub(crate) fn host_allowed(host: &str, configured: &str) -> bool {
-    same_host(host, configured) || is_loopback_host(host)
+pub(crate) fn request_host(request: &Request) -> &str {
+    let mut hosts = request.headers().get_all("host").iter();
+    match (hosts.next(), hosts.next()) {
+        (Some(host), None) => host.to_str().unwrap_or(""),
+        (None, None) => request.uri().authority().map_or("", Authority::as_str),
+        _ => "",
+    }
+}
+
+pub(crate) fn host_allowed(
+    host: &str,
+    configured: &str,
+    peer: SocketAddr,
+    behind_proxy: bool,
+) -> bool {
+    let Ok(authority) = host.parse::<Authority>() else {
+        return false;
+    };
+    if host.contains('@')
+        || (authority.host() != host && authority.port().is_none())
+        || (authority.host().starts_with('[') && hostname(host).parse::<Ipv6Addr>().is_err())
+    {
+        return false;
+    }
+    if is_loopback_host(host) {
+        return !behind_proxy && is_loopback_peer(peer);
+    }
+    same_host(host, configured)
+}
+
+pub(crate) fn is_loopback_peer(peer: SocketAddr) -> bool {
+    canonical_ip(peer.ip()).is_loopback()
 }
 
 pub(crate) fn is_loopback_host(host: &str) -> bool {
@@ -48,7 +81,7 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
 pub(crate) fn enrollment_ip(value: &str) -> String {
     match value.trim().parse::<IpAddr>().map(canonical_ip) {
         Ok(IpAddr::V4(ip)) => ip.to_string(),
-        Ok(IpAddr::V6(ip)) => format!("{}/64", Ipv6Addr::from(u128::from(ip) & (u128::MAX << 64))),
+        Ok(IpAddr::V6(ip)) => format!("{}/48", Ipv6Addr::from(u128::from(ip) & (u128::MAX << 80))),
         Err(_) => value.trim().to_lowercase(),
     }
 }
@@ -154,4 +187,50 @@ pub(crate) fn wire_headers(headers: &HeaderMap) -> BTreeMap<String, Vec<String>>
         );
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_host_headers_do_not_fall_back_to_the_uri() {
+        let request = Request::builder()
+            .uri("https://admin.greendale.test/dashboard")
+            .header("host", "admin.greendale.test")
+            .header("host", "public.greendale.test")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(request_host(&request), "");
+    }
+
+    #[test]
+    fn loopback_hosts_require_a_direct_loopback_peer() {
+        let local = "127.0.0.1:7000".parse().unwrap();
+        let mapped = "[::ffff:127.0.0.1]:7000".parse().unwrap();
+        let remote = "192.0.2.42:7000".parse().unwrap();
+        let configured = "admin.greendale.test";
+        for host in [
+            "127.0.0.1",
+            "localhost:7000",
+            "[::1]",
+            "[::ffff:127.0.0.1]:7000",
+        ] {
+            assert!(host_allowed(host, configured, local, false));
+            assert!(host_allowed(host, configured, mapped, false));
+            assert!(!host_allowed(host, configured, remote, false));
+            assert!(!host_allowed(host, configured, local, true));
+            assert!(!host_allowed(host, host, remote, false));
+        }
+        assert!(host_allowed(configured, configured, remote, true));
+        for host in [
+            "",
+            "[admin.greendale.test]",
+            "admin.greendale.test:invalid",
+            "localhost:65536",
+            "localhost:7000@admin.greendale.test",
+        ] {
+            assert!(!host_allowed(host, configured, local, false));
+        }
+    }
 }

@@ -116,10 +116,27 @@ async fn reverse_rp_self_loops_oidc_and_saml_and_clones_local_twin() {
             .query_pairs()
             .into_owned()
             .collect();
+        let cookie = auth_resp.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let html = auth_resp.text().await.unwrap();
+        let csrf = html
+            .split_once("name=\"csrf_token\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
         let mut form = query_pairs;
+        form.push(("csrf_token".into(), csrf.into()));
         form.push(("user_id".into(), troy_id));
         let post_resp = client
             .post(format!("{base}/oidc/greendale/authorize"))
+            .header("cookie", cookie)
             .form(&form)
             .send()
             .await
@@ -140,6 +157,10 @@ async fn reverse_rp_self_loops_oidc_and_saml_and_clones_local_twin() {
     let captures = identity.rp().captures(Some(&saved.id));
     assert_eq!(captures.len(), 1);
     assert_eq!(captures[0].protocol, "OIDC");
+    assert_eq!(
+        captures[0].flow_note,
+        "Auth Code + PKCE verified (signature, iss, aud, nonce)"
+    );
     assert!(captures[0].error.is_none(), "err: {:?}", captures[0].error);
     let report = captures[0]
         .dissect
@@ -224,4 +245,91 @@ async fn reverse_rp_self_loops_oidc_and_saml_and_clones_local_twin() {
     assert!(twin.settings.supports_oidc());
     assert!(twin.settings.supports_saml());
     assert_eq!(store.directory(&twin.id).unwrap().users.len(), 10);
+}
+
+#[tokio::test]
+async fn trusted_signature_with_wrong_nonce_is_unverified() {
+    let note = callback_note(true, serde_json::json!({"nonce":"city-college"})).await;
+    assert_eq!(note, "UNVERIFIED ID token: nonce mismatch");
+}
+
+#[tokio::test]
+async fn trusted_signature_requires_issuer_subject_and_authorized_party() {
+    use serde_json::json;
+    assert_eq!(
+        callback_note(false, json!({})).await,
+        "UNVERIFIED ID token: missing configured issuer"
+    );
+    assert_eq!(
+        callback_note(true, json!({"sub":""})).await,
+        "UNVERIFIED ID token: missing subject"
+    );
+    let mut multi = json!({"aud":["greendale","city-college"]});
+    assert_eq!(
+        callback_note(true, multi.clone()).await,
+        "UNVERIFIED ID token: azp mismatch"
+    );
+    multi["azp"] = json!("city-college");
+    assert_eq!(
+        callback_note(true, multi.clone()).await,
+        "UNVERIFIED ID token: azp mismatch"
+    );
+    multi["azp"] = json!("greendale");
+    assert_eq!(
+        callback_note(true, multi).await,
+        "Auth Code + PKCE verified (signature, iss, aud, nonce)"
+    );
+}
+
+async fn callback_note(configure_issuer: bool, overrides: serde_json::Value) -> String {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("state.db")).unwrap();
+    let identity = Identity::new(store.clone());
+    let base = spawn_local(store.clone(), identity.clone()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let mut idp = ExternalIdp::new_draft("Greendale");
+    idp.oidc_client_id = "greendale".into();
+    if configure_issuer {
+        idp.oidc_issuer = issuer.clone();
+    }
+    idp.oidc_authorization_endpoint = format!("{issuer}/authorize");
+    idp.oidc_token_endpoint = format!("{issuer}/token");
+    idp.oidc_jwks_uri = format!("{issuer}/jwks");
+    let idp = store.save_external_idp(&idp).unwrap();
+    let (_, flow) = identity.rp().start_oidc_login(&idp, &base).unwrap();
+    let key = store.shared_signing_key().unwrap();
+    let mut claims = json!({"iss":issuer,"aud":["greendale"],"sub":"troy",
+        "exp":chrono::Utc::now().timestamp()+300,"nonce":flow.nonce});
+    claims
+        .as_object_mut()
+        .unwrap()
+        .extend(overrides.as_object().unwrap().clone());
+    let token = key.sign_jwt(&claims, "JWT").unwrap();
+    let jwk = key.jwk();
+    let app = Router::new()
+        .route(
+            "/token",
+            post(move || async move { Json(json!({"id_token":token})) }),
+        )
+        .route(
+            "/jwks",
+            get(move || async move { Json(json!({"keys":[jwk]})) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let response = reqwest::get(format!(
+        "{}?state={}&code=troy",
+        flow.redirect_uri, flow.state
+    ))
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let captures = identity.rp().captures(Some(&idp.id));
+    server.abort();
+    captures[0].flow_note.clone()
 }

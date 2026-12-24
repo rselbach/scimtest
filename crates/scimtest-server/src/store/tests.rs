@@ -55,7 +55,7 @@ fn failed_persistence_rolls_back_all_mutations_and_expired_session_removal() {
                 true,
             )
             .unwrap();
-        if action == "expired-session" {
+        if matches!(action, "session" | "expired-session") {
             store
                 .data
                 .lock()
@@ -317,4 +317,49 @@ fn concurrent_reservations_are_not_lost() {
             .unwrap(),
         store.profile(&profile.id).unwrap()
     );
+}
+
+#[test]
+fn session_creation_prunes_invalid_entries_and_evicts_the_oldest() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("server.json");
+    let store = Store::open(&path).unwrap();
+    let session = store.create_session("rselbach", true).unwrap();
+    {
+        let mut data = store.read().unwrap();
+        for age in 1..MAX_SESSIONS {
+            let id = format!("greendale-{age}");
+            data.sessions.insert(
+                id.clone(),
+                Session {
+                    id,
+                    created_at: session.created_at - Duration::minutes(age as i64),
+                    ..session.clone()
+                },
+            );
+        }
+        let mut insert_invalid = |id: &str, mutate: fn(&mut Session)| {
+            let mut invalid = Session {
+                id: id.into(),
+                ..session.clone()
+            };
+            mutate(&mut invalid);
+            data.sessions.insert(id.into(), invalid);
+        };
+        insert_invalid("expired", |s| s.expires_at = s.created_at);
+        insert_invalid("non-admin", |s| s.admin = false);
+        insert_invalid("wrong-login", |s| s.login = "troy-barnes".into());
+        insert_invalid("missing-csrf", |s| s.csrf_token.clear());
+        insert_invalid("wrong-id", |s| s.id.clear());
+    }
+    let newest = store.create_session("rselbach", true).unwrap();
+    let data = store.read().unwrap();
+    assert_eq!(data.sessions.len(), MAX_SESSIONS);
+    for age in 1..MAX_SESSIONS - 1 {
+        assert!(data.sessions.contains_key(&format!("greendale-{age}")));
+    }
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.read().unwrap().sessions, data.sessions);
+    assert_eq!(reopened.session(&newest.id).unwrap(), Some(newest));
+    assert_eq!(reopened.session(&session.id).unwrap(), Some(session));
 }

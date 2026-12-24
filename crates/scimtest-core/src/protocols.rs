@@ -1,7 +1,6 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use base64::{
@@ -21,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Store, model::Directory, signing::SigningKey};
+use crate::{Error, Store, assurance::guarded_endpoint, model::Directory, signing::SigningKey};
 
 pub const GRANT_DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 pub const GRANT_TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -94,6 +93,7 @@ pub struct DpopProof {
     pub alg: String,
     pub htm: String,
     pub htu: String,
+    pub ath: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -117,7 +117,7 @@ pub struct McpProbeReport {
 struct ProtocolMemory {
     pars: HashMap<String, ParEntry>,
     device_grants: HashMap<String, DeviceGrant>, // keyed by device_code
-    dpop_jtis: HashSet<String>,
+    dpop_jtis: HashMap<String, DateTime<Utc>>,
     exchanges: Vec<TokenExchangeRecord>,
 }
 
@@ -166,17 +166,27 @@ impl ProtocolRuntime {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = Utc::now();
         guard.pars.retain(|_, v| v.expires_at > now);
+        crate::oidc::Memory::evict_oldest(&mut guard.pars, 1000, |v| v.expires_at);
         guard.pars.insert(request_uri, entry.clone());
         entry
     }
 
-    pub fn take_par(&self, environment_id: &str, request_uri: &str) -> Option<ParEntry> {
+    pub fn take_par(
+        &self,
+        environment_id: &str,
+        request_uri: &str,
+        client_id: &str,
+    ) -> Result<ParEntry, &'static str> {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = guard.pars.remove(request_uri)?;
-        if entry.environment_id != environment_id || entry.expires_at <= Utc::now() {
-            return None;
+        let entry = guard
+            .pars
+            .get(request_uri)
+            .filter(|entry| entry.environment_id == environment_id && entry.expires_at > Utc::now())
+            .ok_or("invalid_request_uri")?;
+        if entry.client_id != client_id {
+            return Err("invalid_request");
         }
-        Some(entry)
+        guard.pars.remove(request_uri).ok_or("invalid_request_uri")
     }
 
     pub fn start_device_grant(
@@ -207,6 +217,8 @@ impl ProtocolRuntime {
             expires_at: now + chrono::Duration::seconds(600),
         };
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.device_grants.retain(|_, v| v.expires_at > now);
+        crate::oidc::Memory::evict_oldest(&mut guard.device_grants, 1000, |v| v.expires_at);
         guard.device_grants.insert(device_code, grant.clone());
         grant
     }
@@ -238,12 +250,13 @@ impl ProtocolRuntime {
         &self,
         environment_id: &str,
         device_code: &str,
+        client_id: &str,
     ) -> Result<DeviceGrant, &'static str> {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let Some(grant) = guard.device_grants.get_mut(device_code) else {
             return Err("invalid_grant");
         };
-        if grant.environment_id != environment_id {
+        if grant.environment_id != environment_id || grant.client_id != client_id {
             return Err("invalid_grant");
         }
         if grant.expires_at <= Utc::now() {
@@ -273,10 +286,22 @@ impl ProtocolRuntime {
 
     pub fn check_and_record_dpop_jti(&self, jti: &str) -> bool {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.dpop_jtis.len() > 2000 {
-            guard.dpop_jtis.clear();
+        let now = Utc::now();
+        let entries = &mut guard.dpop_jtis;
+        entries.retain(|_, expires| *expires > now);
+        if entries.contains_key(jti) {
+            return false;
         }
-        guard.dpop_jtis.insert(jti.to_owned())
+        if entries.len() >= 10_000
+            && let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, expires)| **expires)
+                .map(|(key, _)| key.clone())
+        {
+            entries.remove(&oldest);
+        }
+        entries.insert(jti.to_owned(), now + chrono::Duration::seconds(600));
+        true
     }
 
     pub fn record_exchange(&self, rec: TokenExchangeRecord) {
@@ -445,7 +470,7 @@ pub fn verify_dpop_proof(
         .get("iat")
         .and_then(Value::as_i64)
         .ok_or("DPoP payload missing numeric `iat`")?;
-    let skew = (Utc::now().timestamp() - iat).abs();
+    let skew = Utc::now().timestamp().abs_diff(iat);
     if skew > 300 {
         return Err(format!("DPoP `iat` clock skew too large ({skew}s > 300s)"));
     }
@@ -459,6 +484,7 @@ pub fn verify_dpop_proof(
         alg,
         htm,
         htu,
+        ath: payload["ath"].as_str().map(str::to_owned),
     })
 }
 
@@ -497,6 +523,15 @@ pub fn sign_typed_jwt(key: &SigningKey, typ: &str, claims: &Value) -> Result<Str
 
 /// Builds a client's RFC 9449 DPoP proof JWT using an RSA `SigningKey` (useful for tests & desktop probes).
 pub fn mint_dpop_proof(key: &SigningKey, method: &str, url: &str) -> Result<String, Error> {
+    mint_dpop_proof_with_ath(key, method, url, None)
+}
+
+pub fn mint_dpop_proof_with_ath(
+    key: &SigningKey,
+    method: &str,
+    url: &str,
+    access_token: Option<&str>,
+) -> Result<String, Error> {
     let jwk = key.jwk();
     let header = json!({
         "typ": "dpop+jwt",
@@ -507,12 +542,15 @@ pub fn mint_dpop_proof(key: &SigningKey, method: &str, url: &str) -> Result<Stri
             "e": jwk["e"],
         },
     });
-    let payload = json!({
+    let mut payload = json!({
         "jti": format!("dpop_{}", uuid::Uuid::new_v4().simple()),
         "htm": method.to_ascii_uppercase(),
         "htu": url.split('?').next().unwrap_or(url),
         "iat": Utc::now().timestamp(),
     });
+    if let Some(token) = access_token {
+        payload["ath"] = json!(URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes())));
+    }
     key.sign_jwt_with_header(&payload, &header)
 }
 
@@ -547,6 +585,18 @@ pub fn protected_resource_metadata(dir: &Directory, base_url: &str) -> Value {
     })
 }
 
+// Both the challenge and the resource metadata can point to a different host.
+async fn fetch_mcp_metadata(url: &str) -> Result<reqwest::Response, String> {
+    let (client, endpoint) = guarded_endpoint(url, true)
+        .await
+        .map_err(|err| err.to_string())?;
+    client
+        .get(endpoint)
+        .send()
+        .await
+        .map_err(|err| err.to_string())
+}
+
 /// Interactive MCP OAuth Server Probe: checks `401 WWW-Authenticate`, RFC 9728 PRM,
 /// RFC 8414 / OIDC AS metadata, PKCE S256, DCR, and CIMD support.
 pub async fn probe_mcp_server(target_url: &str) -> Result<McpProbeReport, Error> {
@@ -554,11 +604,7 @@ pub async fn probe_mcp_server(target_url: &str) -> Result<McpProbeReport, Error>
     if trimmed.is_empty() {
         return Err(Error::Validation("MCP server URL is required".into()));
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| Error::Validation(format!("HTTP client error: {e}")))?;
+    let (client, target) = guarded_endpoint(trimmed, true).await?;
 
     let mut checks = Vec::new();
     let mut www_authenticate = None;
@@ -567,7 +613,7 @@ pub async fn probe_mcp_server(target_url: &str) -> Result<McpProbeReport, Error>
 
     // 1. Unauthenticated MCP initialize probe
     let init_resp = client
-        .post(trimmed)
+        .post(target.clone())
         .header("accept", "application/json, text/event-stream")
         .json(&json!({
             "jsonrpc": "2.0",
@@ -636,69 +682,76 @@ pub async fn probe_mcp_server(target_url: &str) -> Result<McpProbeReport, Error>
     }
 
     // 2. RFC 9728 Protected Resource Metadata discovery
-    let fallback_prm = reqwest::Url::parse(trimmed).ok().map(|u| {
+    let url = prm_url.clone().unwrap_or_else(|| {
         format!(
             "{}://{}/.well-known/oauth-protected-resource{}",
-            u.scheme(),
-            u.authority(),
-            if u.path() == "/" { "" } else { u.path() }
+            target.scheme(),
+            target.authority(),
+            if target.path() == "/" {
+                ""
+            } else {
+                target.path()
+            }
         )
     });
-    let candidate_prm = prm_url.clone().or(fallback_prm);
-    if let Some(ref url) = candidate_prm {
-        match client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(json_body) = resp.json::<Value>().await {
-                    prm_url = Some(url.clone());
-                    let as_list = json_body
-                        .get("authorization_servers")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    if let Some(first_as) = as_list.first().and_then(Value::as_str) {
-                        auth_server = Some(first_as.to_owned());
-                        checks.push(McpProbeCheck {
-                            name: "RFC 9728 Protected Resource Metadata".into(),
-                            status: "pass".into(),
-                            detail: format!("Found authorization_servers[0] = {first_as}"),
-                        });
-                    } else {
-                        checks.push(McpProbeCheck {
-                            name: "RFC 9728 Protected Resource Metadata".into(),
-                            status: "fail".into(),
-                            detail: "PRM JSON missing `authorization_servers` array".into(),
-                        });
-                    }
+    match fetch_mcp_metadata(&url).await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(json_body) = resp.json::<Value>().await {
+                prm_url = Some(url);
+                let as_list = json_body
+                    .get("authorization_servers")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(first_as) = as_list.first().and_then(Value::as_str) {
+                    auth_server = Some(first_as.to_owned());
+                    checks.push(McpProbeCheck {
+                        name: "RFC 9728 Protected Resource Metadata".into(),
+                        status: "pass".into(),
+                        detail: format!("Found authorization_servers[0] = {first_as}"),
+                    });
+                } else {
+                    checks.push(McpProbeCheck {
+                        name: "RFC 9728 Protected Resource Metadata".into(),
+                        status: "fail".into(),
+                        detail: "PRM JSON missing `authorization_servers` array".into(),
+                    });
                 }
             }
-            Ok(resp) => {
-                checks.push(McpProbeCheck {
-                    name: "RFC 9728 Protected Resource Metadata".into(),
-                    status: "fail".into(),
-                    detail: format!("GET {url} returned HTTP {}", resp.status().as_u16()),
-                });
-            }
-            Err(err) => {
-                checks.push(McpProbeCheck {
-                    name: "RFC 9728 Protected Resource Metadata".into(),
-                    status: "fail".into(),
-                    detail: format!("GET {url} failed: {err}"),
-                });
-            }
+        }
+        Ok(resp) => {
+            checks.push(McpProbeCheck {
+                name: "RFC 9728 Protected Resource Metadata".into(),
+                status: "fail".into(),
+                detail: format!("GET {url} returned HTTP {}", resp.status().as_u16()),
+            });
+        }
+        Err(err) => {
+            checks.push(McpProbeCheck {
+                name: "RFC 9728 Protected Resource Metadata".into(),
+                status: "fail".into(),
+                detail: format!("GET {url} failed: {err}"),
+            });
         }
     }
-
     // 3. RFC 8414 / OIDC AS Metadata probe
     if let Some(ref issuer) = auth_server {
         let base = issuer.trim_end_matches('/');
         let mut meta_val = None;
+        let mut discovery_error = None;
         for suffix in [
             "/.well-known/oauth-authorization-server",
             "/.well-known/openid-configuration",
         ] {
             let meta_url = format!("{base}{suffix}");
-            if let Ok(resp) = client.get(&meta_url).send().await
-                && resp.status().is_success()
+            let resp = match fetch_mcp_metadata(&meta_url).await {
+                Ok(resp) => resp,
+                Err(err) => {
+                    discovery_error = Some(err);
+                    continue;
+                }
+            };
+            if resp.status().is_success()
                 && let Ok(v) = resp.json::<Value>().await
             {
                 meta_val = Some((meta_url, v));
@@ -741,7 +794,9 @@ pub async fn probe_mcp_server(target_url: &str) -> Result<McpProbeReport, Error>
             checks.push(McpProbeCheck {
                 name: "Authorization Server Discovery".into(),
                 status: "fail".into(),
-                detail: format!("Could not fetch RFC 8414 or OIDC discovery metadata from {base}"),
+                detail: discovery_error.unwrap_or_else(|| {
+                    format!("Could not fetch RFC 8414 or OIDC discovery metadata from {base}")
+                }),
             });
         }
     }
@@ -834,10 +889,44 @@ impl Store {
     ) -> Result<DcrClient, Error> {
         self.directory(env_id)?;
         let client_id = format!("dcr_{}", uuid::Uuid::new_v4().simple());
-        let auth_method = if token_endpoint_auth_method.trim().is_empty() {
-            "none"
-        } else {
-            token_endpoint_auth_method.trim()
+        if client_name.len() > 256 || client_name.bytes().any(|b| b.is_ascii_control()) {
+            return Err(Error::Validation("invalid client_name".into()));
+        }
+        if redirect_uris.len() > 20
+            || redirect_uris.iter().any(|uri| {
+                uri.len() > 2048
+                    || uri.bytes().any(|b| b.is_ascii_control())
+                    || !url::Url::parse(uri).is_ok_and(|url| {
+                        matches!(url.scheme(), "http" | "https")
+                            && url.host_str().is_some_and(|host| !host.is_empty())
+                            && url.fragment().is_none()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                    })
+            })
+        {
+            return Err(Error::Validation("invalid redirect_uris".into()));
+        }
+        if grant_types.iter().any(|grant| {
+            !matches!(
+                grant.as_str(),
+                "authorization_code"
+                    | "refresh_token"
+                    | "client_credentials"
+                    | GRANT_DEVICE_CODE
+                    | GRANT_TOKEN_EXCHANGE
+            )
+        }) {
+            return Err(Error::Validation("unsupported grant_types".into()));
+        }
+        let auth_method = match token_endpoint_auth_method {
+            "" => "none",
+            "none" | "client_secret_basic" | "client_secret_post" => token_endpoint_auth_method,
+            _ => {
+                return Err(Error::Validation(
+                    "unsupported token_endpoint_auth_method".into(),
+                ));
+            }
         };
         let client_secret = if auth_method == "none" {
             String::new()
@@ -865,11 +954,12 @@ impl Store {
             created_at: Utc::now().to_rfc3339(),
         };
         let conn = self.connection()?;
-        conn.execute(
+        let inserted = conn.execute(
             "INSERT INTO dcr_clients (
                 client_id, environment_id, client_name, client_secret, redirect_uris,
                 grant_types, token_endpoint_auth_method, origin, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            ) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+            WHERE (SELECT count(*) FROM dcr_clients WHERE environment_id = ?2) < 50",
             params![
                 record.client_id,
                 record.environment_id,
@@ -882,6 +972,9 @@ impl Store {
                 record.created_at,
             ],
         )?;
+        if inserted == 0 {
+            return Err(Error::Validation("dynamic client limit reached".into()));
+        }
         drop(conn);
         self.changed();
         Ok(record)

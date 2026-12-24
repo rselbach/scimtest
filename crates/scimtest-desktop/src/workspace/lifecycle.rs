@@ -82,6 +82,7 @@ impl Workspace {
             self.fail("Choose a user for this scenario".into());
             return;
         }
+        let base = self.effective_base_url();
         let scim = self.scim_service.clone();
         self.identity_command(move |identity, id| {
             let [given_name, family_name, email, username] = fields;
@@ -106,7 +107,7 @@ impl Workspace {
                     },
                     scim,
                 ),
-                _ => identity.start_leaver(&id, &user, scim),
+                _ => identity.start_leaver_with_base(&id, &user, scim, &base),
             }?;
             Ok(format!("{} scenario started for {}", run.kind, run.user))
         });
@@ -178,9 +179,10 @@ impl Workspace {
             return;
         }
         self.lifecycle.error = None;
+        let base = self.effective_base_url();
         let scim = self.scim_service.clone();
         self.identity_command(move |identity, id| {
-            let run = identity.start_leaver(&id, &user_id, scim)?;
+            let run = identity.start_leaver_with_base(&id, &user_id, scim, &base)?;
             Ok(format!("{} scenario started for {}", run.kind, run.user))
         });
     }

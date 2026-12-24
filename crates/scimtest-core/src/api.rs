@@ -72,7 +72,6 @@ pub const PUBLIC_TUNNEL_ROUTES: &[(&[&str], &str)] = &[
         "/.well-known/oauth-protected-resource/oidc/{slug}",
     ),
     (&["GET"], "/oidc/{slug}/jwks"),
-    (&["POST"], "/oidc/{slug}/register"),
     (&["GET"], "/oidc/{slug}/cimd.json"),
     (&["POST"], "/oidc/{slug}/par"),
     (&["POST"], "/oidc/{slug}/device_authorization"),

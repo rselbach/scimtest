@@ -411,6 +411,7 @@ pub fn validate_restored_backup(
         users: backup.state.users.clone(),
         ..Default::default()
     };
+    let mut live_user_ids = HashSet::new();
     let mut seen_user_ids = HashSet::with_capacity(backup.state.users.len());
     for user in &backup.state.users {
         if user.id.trim().is_empty() {
@@ -423,6 +424,7 @@ pub fn validate_restored_backup(
             )));
         }
         if !user.deleted {
+            live_user_ids.insert(&user.id);
             crate::directory::validate_user(&temp_directory, user)?;
         } else {
             crate::directory::validate_attributes(&user.fields.attributes)?;
@@ -448,6 +450,14 @@ pub fn validate_restored_backup(
         }
         if !group.deleted {
             crate::directory::validate_group(&group.fields.display_name)?;
+            for member in &group.fields.member_ids {
+                if !live_user_ids.contains(member) {
+                    return Err(Error::Validation(format!(
+                        "group {:?} references unknown or deleted user {member:?}",
+                        group.id
+                    )));
+                }
+            }
         }
     }
 

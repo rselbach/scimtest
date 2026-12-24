@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use chrono::Utc;
@@ -254,12 +253,9 @@ pub async fn deliver_push(cfg: &SsfConfig, set_jwt: &str) -> String {
     if url.is_empty() {
         return "Queued (Poll)".into();
     }
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-    else {
-        return "Push client error".into();
+    let (client, url) = match crate::assurance::guarded_endpoint(url, true).await {
+        Ok(endpoint) => endpoint,
+        Err(err) => return format!("Blocked: {err}"),
     };
     let mut req = client
         .post(url)

@@ -48,6 +48,10 @@ pub(super) async fn local_boundary(
         Ok(true)
             if (request.uri().path().starts_with("/api/v1")
                 || request.uri().path() == "/-/activate")
+                && !matches!(
+                    *request.method(),
+                    Method::GET | Method::HEAD | Method::OPTIONS
+                )
                 && super::request::cross_origin(&request) =>
         {
             ApiError(
@@ -148,20 +152,19 @@ pub(super) async fn public_boundary(
             | (Some(&"rp"), Some(&"saml"), Some(&"acs"))
             | (Some(&"rp"), Some(&"saml"), Some(&"slo"))
     ) {
-        let visitor = request
-            .headers()
-            .get("x-forwarded-for")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(',').next())
-            .unwrap_or_default()
-            .trim();
+        let mut forwarded = request.headers().get_all("x-forwarded-for").iter();
+        let visitor = forwarded
+            .next()
+            .filter(|_| forwarded.next().is_none())
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<IpAddr>().ok())
+            .map(|ip| ip.to_canonical());
         let allowed = endpoint
             .client_ip
             .trim()
             .parse::<IpAddr>()
             .ok()
             .map(|ip| ip.to_canonical());
-        let visitor = visitor.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
         if allowed.is_none() || visitor != allowed {
             return (
                 StatusCode::FORBIDDEN,

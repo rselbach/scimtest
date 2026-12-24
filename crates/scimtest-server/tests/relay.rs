@@ -16,6 +16,7 @@ use support::public_key;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite};
 use tokio_util::sync::CancellationToken;
+use tungstenite::client::IntoClientRequest;
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -91,10 +92,13 @@ impl Running {
     }
 
     async fn socket(&self) -> Socket {
-        connect_async(self.base.replacen("http", "ws", 1) + "/api/connect")
-            .await
-            .unwrap()
-            .0
+        let mut request = (self.base.replacen("http", "ws", 1) + "/api/connect")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("host", "public.greendale.test".parse().unwrap());
+        connect_async(request).await.unwrap().0
     }
 
     async fn register(&self, legacy: bool) -> (Socket, Message) {
@@ -316,6 +320,7 @@ async fn busy_body_limits_status_clamping_and_disconnects_match_the_go_contract(
         Message {
             kind: "response".into(),
             stream_id: first.stream_id,
+            status_code: 200,
             body: b"Troy and Abed".to_vec(),
             ..Default::default()
         },
@@ -334,7 +339,17 @@ async fn busy_body_limits_status_clamping_and_disconnects_match_the_go_contract(
         .await
         .unwrap();
     assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    for (status, want) in [(-1, 502), (99999, 502), (7, 502), (0, 200), (418, 418)] {
+    for (status, want) in [
+        (-1, 502),
+        (99999, 502),
+        (7, 502),
+        (0, 502),
+        (199, 502),
+        (200, 200),
+        (418, 418),
+        (599, 599),
+        (600, 502),
+    ] {
         let request = app
             .client
             .get(format!("{}/greendale-study-group/body", app.base))
@@ -470,7 +485,6 @@ async fn oversized_registration_closes_with_the_go_message_size_code() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn signature_revocation_host_origin_and_method_checks_reject_before_forwarding() {
-    use tungstenite::client::IntoClientRequest;
     let app = Running::new(|_, _| {}).await;
     let mut wrong = app.socket().await;
     app.authenticate(&mut wrong, false, &app.profile, 25).await;
@@ -535,6 +549,41 @@ async fn signature_revocation_host_origin_and_method_checks_reject_before_forwar
     app.stop().await;
 }
 
+#[tokio::test]
+async fn proxy_rejects_loopback_hosts_and_websocket_origins() {
+    let app = Running::new(|config, _| config.behind_proxy = true).await;
+    for host in ["127.0.0.1", "localhost"] {
+        for path in [
+            "/",
+            "/api/metrics",
+            "/login/github",
+            "/enroll",
+            "/dashboard",
+            "/dashboard/app.js",
+            "/api/connect",
+        ] {
+            let response = app
+                .client
+                .get(format!("{}{path}", app.base))
+                .header("host", host)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{host}{path}");
+        }
+        let response = app
+            .client
+            .get(format!("{}/api/connect", app.base))
+            .header("host", "public.greendale.test")
+            .header("origin", format!("https://{host}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    app.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forwarded_identity_uses_the_closest_untrusted_hop_only_behind_a_trusted_proxy() {
     for trusted in [true, false] {
@@ -565,6 +614,7 @@ async fn forwarded_identity_uses_the_closest_untrusted_hop_only_behind_a_trusted
             Message {
                 kind: "response".into(),
                 stream_id: forwarded.stream_id,
+                status_code: 200,
                 ..Default::default()
             },
         )

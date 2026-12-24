@@ -30,7 +30,31 @@ async fn browser_routes_require_local_host_and_same_origin_mutations() {
         ("POST", "/inspect/oidc/greendale/playground/refresh"),
         ("POST", "/inspect/oidc/greendale/sessions/end"),
         ("POST", "/inspect/oidc/greendale/revoke"),
+        ("POST", "/inspect/lifecycle/greendale/saml-logout"),
     ] {
+        if method == "POST" {
+            for request in [
+                Request::builder().header("Sec-Fetch-Site", "cross-site"),
+                Request::builder()
+                    .header("Origin", "http://127.0.0.1:18765")
+                    .header("Origin", "http://127.0.0.1:18765"),
+            ] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        request
+                            .method(method)
+                            .uri(path)
+                            .header("Host", "127.0.0.1:18765")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+                assert_eq!(response.headers()["cache-control"], "no-store");
+            }
+        }
         for (host, origin) in [
             ("citycollege.example", "http://127.0.0.1:18765"),
             ("127.0.0.1:18765", "https://citycollege.example"),

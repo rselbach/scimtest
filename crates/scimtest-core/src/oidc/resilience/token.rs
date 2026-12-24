@@ -7,6 +7,7 @@ impl Identity {
         values: Parameters,
         authorization: String,
         issuer: String,
+        dpop_jkt: Option<String>,
     ) -> Result<Value> {
         let identity = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
@@ -18,9 +19,10 @@ impl Identity {
                     values,
                     authorization,
                     issuer,
+                    dpop_jkt,
                 }),
                 None => identity
-                    .token(&slug, &values, &authorization, &issuer)
+                    .token_reserved(&slug, &values, &authorization, &issuer, dpop_jkt, None)
                     .map(TokenStart::Complete),
             }
         })
@@ -34,6 +36,7 @@ impl Identity {
                 values,
                 authorization,
                 issuer,
+                dpop_jkt,
             } => {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 let identity = self.clone();
@@ -43,6 +46,7 @@ impl Identity {
                         &values,
                         &authorization,
                         &issuer,
+                        dpop_jkt,
                         Some(*reservation),
                     )
                 })
@@ -57,16 +61,22 @@ impl Identity {
         values: &Parameters,
         authorization: &str,
     ) -> Result<Option<TokenReservation>> {
-        let directory = self.directory(slug)?;
-        let id = &directory.environment.id;
         let kind = param(values, "grant_type");
+        if matches!(
+            kind,
+            crate::protocols::GRANT_DEVICE_CODE | crate::protocols::GRANT_TOKEN_EXCHANGE
+        ) {
+            return Ok(None);
+        }
         if !["authorization_code", "refresh_token", "client_credentials"].contains(&kind) {
             return Err(ProtocolError::new(
                 "unsupported_grant_type",
                 "unsupported grant_type",
             ));
         }
-        super::super::tokens::authenticate(&directory, values, authorization)?;
+        let directory = self.directory(slug)?;
+        let id = &directory.environment.id;
+        super::super::tokens::authenticate(&directory, &self.0.store, values, authorization)?;
         let mut memory = self.memory()?;
         memory.prune(Utc::now());
         let available = memory.resilience.get_mut(id).is_some_and(|run| {
@@ -181,6 +191,7 @@ enum TokenStart {
         values: Parameters,
         authorization: String,
         issuer: String,
+        dpop_jkt: Option<String>,
     },
 }
 pub(in crate::oidc) struct TokenReservation {

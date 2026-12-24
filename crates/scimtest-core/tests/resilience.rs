@@ -1,3 +1,4 @@
+mod chooser;
 use axum::{
     Router,
     body::Body,
@@ -86,13 +87,10 @@ impl Fixture {
             ("user_id", self.user.as_str()),
         ];
         values.extend_from_slice(extra);
-        let (status, headers, body) = send(
-            self.app.clone(),
-            "GET",
-            &format!(
-                "/oidc/greendale/authorize?{}",
-                serde_urlencoded::to_string(values).unwrap()
-            ),
+        let (status, headers, body) = chooser::submit(
+            &self.app,
+            "/oidc/greendale/authorize",
+            &serde_urlencoded::to_string(values).unwrap(),
             "",
         )
         .await;
@@ -422,7 +420,7 @@ async fn flow_presets_apply_once_after_explicit_and_manually_armed_faults() {
         .arm_resilience(&f.id, "saml-auth-failed", 0)
         .unwrap();
     let form = serde_urlencoded::to_string([("user_id", f.user.as_str())]).unwrap();
-    let (status, _, bytes) = send(f.app.clone(), "POST", "/saml/greendale/sso", &form).await;
+    let (status, _, bytes) = chooser::submit(&f.app, "/saml/greendale/sso", &form, "").await;
     assert_eq!(status, StatusCode::OK);
     let html = String::from_utf8(bytes).unwrap();
     let xml = String::from_utf8(

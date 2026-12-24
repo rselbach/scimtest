@@ -1,3 +1,4 @@
+mod chooser;
 #[path = "lifecycle/target.rs"]
 mod target;
 use axum::{
@@ -270,9 +271,8 @@ impl Fixture {
     }
     async fn saml(&self, cookie: &str) {
         let form = serde_urlencoded::to_string([("user_id", self.troy.as_str())]).unwrap();
-        let (status, _, body) = self
-            .send("POST", "/saml/greendale/sso", &form, cookie, "")
-            .await;
+        let (status, _, body) =
+            chooser::submit(&self.app, "/saml/greendale/sso", &form, cookie).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     }
 }

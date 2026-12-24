@@ -201,7 +201,7 @@ impl Identity {
                 )));
             }
         };
-        if truthy(param(values, "deny")) {
+        if post && truthy(param(values, "deny")) {
             return Ok(Authorization::Redirect(error_redirect(
                 redirect,
                 values,
@@ -219,7 +219,7 @@ impl Identity {
                     && active_user(&directory, &session.user).is_some()
             })
             .cloned();
-        let reuse = request.passive || truthy(param(values, "continue_session"));
+        let reuse = request.passive || post && truthy(param(values, "continue_session"));
         if request.passive
             && remembered
                 .as_ref()
@@ -234,13 +234,7 @@ impl Identity {
                 ),
             )));
         }
-        let identifier_mode = settings.chooser_mode == "identifier";
-        let selected = if identifier_mode {
-            !param(values, "login_identifier").is_empty()
-        } else {
-            !param(values, "user_id").is_empty()
-        };
-        if !post && !reuse && !selected {
+        if !post && !reuse {
             let options = request.chooser_options(&directory, values, remembered.as_ref(), now, "");
             return Ok(Authorization::Chooser {
                 directory: Box::new(directory),
@@ -284,6 +278,7 @@ impl Identity {
             authn,
             session: session.id.clone(),
             grant_id: String::new(),
+            dpop_jkt: None,
             expires: now + Duration::minutes(5),
             faults,
         };

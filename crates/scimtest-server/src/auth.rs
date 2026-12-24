@@ -253,7 +253,12 @@ impl State {
         let intent = {
             let mut pending = lock(&self.enrollment);
             pending.prune(Utc::now());
-            pending.oauth.remove(state)
+            // Consume the entire scan, including entries after a match.
+            pending
+                .oauth
+                .extract_if(|key, _| equal_secret(key, state))
+                .last()
+                .map(|(_, intent)| intent)
         };
         let mut response = self.finish_oauth(intent, field(&query, "code")).await;
         self.clear_cookie(&mut response, STATE_COOKIE);
@@ -323,7 +328,11 @@ impl State {
         }
     }
 
-    pub fn allowed_mutation(&self, request: &Request) -> bool {
+    pub fn allowed_mutation(&self, request: &Request, peer: SocketAddr) -> bool {
+        let host = network::request_host(request);
+        if !self.dashboard_host(host, peer) {
+            return false;
+        }
         let origin = header(request.headers(), "origin").trim();
         let expected = format!(
             "{}://{}",
@@ -339,14 +348,13 @@ impl State {
         {
             return true;
         }
-        let host = header(request.headers(), "host");
-        if !self.dashboard_host(host) {
-            return false;
-        }
         if origin.is_empty() {
             return header(request.headers(), "sec-fetch-site") == "same-origin";
         }
-        if !network::is_loopback_host(host) {
+        if self.config.behind_proxy
+            || !network::is_loopback_peer(peer)
+            || !network::is_loopback_host(host)
+        {
             return false;
         }
         let Some((url, path)) = parsed else {

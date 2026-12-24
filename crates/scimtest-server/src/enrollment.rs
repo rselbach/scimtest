@@ -272,7 +272,7 @@ impl State {
         if request.method() != "POST" {
             return auth::method_not_allowed("GET, POST");
         }
-        if !self.allowed_mutation(&request) {
+        if !self.allowed_mutation(&request, peer) {
             return error(StatusCode::FORBIDDEN, "invalid confirmation origin");
         }
         let cookie = auth::cookie(request.headers(), &self.cookie_name(CONFIRM_COOKIE))

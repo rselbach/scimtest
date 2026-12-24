@@ -89,6 +89,71 @@ async fn read_ldap_search(tcp: &mut tokio::net::TcpStream, pending: &mut Vec<u8>
 }
 
 #[tokio::test]
+async fn discovery_mcp_and_ssf_block_metadata_targets_at_every_hop() {
+    use scimtest_core::{
+        rp::{ExternalIdp, fetch_oidc_discovery_into},
+        ssf::{SsfConfig, deliver_push},
+    };
+    for host in ["169.254.169.254", "[::ffff:169.254.169.254]", "[::]"] {
+        let target = format!("http://{host}/latest/meta-data");
+        let blocked = "SSRF guardrail blocked target IP";
+        let mut idp = ExternalIdp::new_draft("Greendale");
+        let err = fetch_oidc_discovery_into(&mut idp, &target)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(blocked), "{err}");
+        let err = probe_mcp_server(&target).await.unwrap_err();
+        assert!(err.to_string().contains(blocked), "{err}");
+        let mut cfg = SsfConfig::default_for("greendale");
+        cfg.push_url = target.clone();
+        let result = deliver_push(&cfg, "greendale").await;
+        assert!(
+            result.starts_with("Blocked: ") && result.contains(blocked),
+            "{result}"
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let challenge = |url: String| {
+            post(move || async move {
+                (
+                    AxumStatus::UNAUTHORIZED,
+                    [(
+                        "www-authenticate",
+                        format!(r#"Bearer resource_metadata="{url}""#),
+                    )],
+                )
+            })
+        };
+        let app = Router::new()
+            .route("/mcp", challenge(target.clone()))
+            .route("/issuer", challenge(format!("{base}/prm")))
+            .route(
+                "/prm",
+                axum::routing::get(move || async move {
+                    axum::Json(json!({"authorization_servers":[target]}))
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for (path, check) in [
+            ("mcp", "RFC 9728 Protected Resource Metadata"),
+            ("issuer", "Authorization Server Discovery"),
+        ] {
+            let report = probe_mcp_server(&format!("{base}/{path}")).await.unwrap();
+            assert!(
+                report
+                    .checks
+                    .iter()
+                    .any(|c| c.name == check && c.status == "fail" && c.detail.contains(blocked)),
+                "{:?}",
+                report.checks
+            );
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ldap() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("state.db")).unwrap();
@@ -189,9 +254,48 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
         probe.checks
     );
 
+    for endpoint in ["par", "device_authorization"] {
+        let response = client
+            .post(format!("{base}/oidc/greendale/{endpoint}"))
+            .form(&[("client_id", "greendale-mcp")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let malicious = client
+        .get(format!(
+            "{base}/oidc/%3Cscript%3Ealert(1)%3C%2Fscript%3E/device"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(malicious.status(), StatusCode::NOT_FOUND);
+    assert!(!malicious.text().await.unwrap().contains("<script>"));
+    let device_page = client
+        .get(format!("{base}/oidc/greendale/device"))
+        .query(&[("user_code", "<script>")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        device_page.headers()["content-security-policy"],
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    );
+    assert!(device_page.text().await.unwrap().contains("&lt;script&gt;"));
+
     // 2. FAPI 2.0 PAR (RFC 9126)
+    let nested = client
+        .post(format!("{base}/oidc/greendale/par"))
+        .basic_auth("greendale-mcp", Some("chang-secret"))
+        .form(&[("request_uri", "greendale")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(nested.status(), StatusCode::BAD_REQUEST);
     let par_resp = client
         .post(format!("{base}/oidc/greendale/par"))
+        .basic_auth("greendale-mcp", Some("chang-secret"))
         .form(&[
             ("client_id", "greendale-mcp"),
             ("response_type", "code"),
@@ -206,17 +310,51 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     let par_json: Value = par_resp.json().await.unwrap();
     let request_uri = par_json["request_uri"].as_str().unwrap();
     assert!(request_uri.starts_with("urn:ietf:params:oauth:request_uri:"));
+    let override_attempt = client
+        .get(format!("{base}/oidc/greendale/authorize"))
+        .query(&[
+            ("client_id", "greendale-mcp"),
+            ("request_uri", request_uri),
+            ("scope", "openid groups"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(override_attempt.status(), StatusCode::BAD_REQUEST);
+    for id in [None, Some("city-college")] {
+        let mut query = vec![("request_uri", request_uri)];
+        if let Some(id) = id {
+            query.push(("client_id", id));
+        }
+        let rejected = client
+            .get(format!("{base}/oidc/greendale/authorize"))
+            .query(&query)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            rejected.json::<Value>().await.unwrap()["error"],
+            "invalid_request"
+        );
+    }
     let auth_par = client
         .get(format!("{base}/oidc/greendale/authorize"))
         .query(&[("client_id", "greendale-mcp"), ("request_uri", request_uri)])
         .send()
         .await
         .unwrap();
-    assert_eq!(auth_par.status(), StatusCode::OK); // chooser rendered using PAR params!
+    assert_eq!(auth_par.status(), StatusCode::OK);
+    let page = auth_par.text().await.unwrap();
+    assert!(page.contains("action=\"authorize\""));
+    assert!(page.contains("name=\"state\" value=\"par-state-1\""));
+    assert!(!page.contains("name=\"request_uri\""));
+    assert!(!page.contains("chang-secret"));
 
     // 3. RFC 8628 Device Authorization Grant + Desktop Verification Card states
     let dev_resp: Value = client
         .post(format!("{base}/oidc/greendale/device_authorization"))
+        .basic_auth("greendale-mcp", Some("chang-secret"))
         .form(&[("client_id", "greendale-mcp"), ("scope", "openid email")])
         .send()
         .await
@@ -230,6 +368,7 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     // Poll while pending -> authorization_pending
     let pending: Value = client
         .post(format!("{base}/oidc/greendale/token"))
+        .basic_auth("greendale-mcp", Some("chang-secret"))
         .form(&[
             ("grant_type", GRANT_DEVICE_CODE),
             ("device_code", device_code.as_str()),
@@ -251,6 +390,7 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     );
     let slowed: Value = client
         .post(format!("{base}/oidc/greendale/token"))
+        .basic_auth("greendale-mcp", Some("chang-secret"))
         .form(&[
             ("grant_type", GRANT_DEVICE_CODE),
             ("device_code", device_code.as_str()),
@@ -279,8 +419,63 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
             user_label: "Troy Barnes".into(),
         }
     ));
+    let service_a = store
+        .register_dcr_client(
+            &env.id,
+            "Troy",
+            vec![],
+            vec![GRANT_TOKEN_EXCHANGE.into(), GRANT_DEVICE_CODE.into()],
+            "client_secret_basic",
+        )
+        .unwrap();
+    let service_b = store
+        .register_dcr_client(
+            &env.id,
+            "Abed",
+            vec![],
+            vec![GRANT_TOKEN_EXCHANGE.into()],
+            "client_secret_post",
+        )
+        .unwrap();
+    let registered: Value = dcr_resp.json().await.unwrap();
+    let public_id = registered["client_id"].as_str().unwrap();
+    for (id, secret, expected) in [
+        (public_id, "", "unauthorized_client"),
+        (public_id, "wrong", "invalid_client"),
+        (
+            &service_a.client_id,
+            &service_a.client_secret,
+            "invalid_client",
+        ),
+    ] {
+        let denied: Value = client
+            .post(format!("{base}/oidc/greendale/device_authorization"))
+            .form(&[("client_id", id), ("client_secret", secret)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(denied["error"], expected);
+    }
+    let wrong_client: Value = client
+        .post(format!("{base}/oidc/greendale/token"))
+        .basic_auth(&service_a.client_id, Some(&service_a.client_secret))
+        .form(&[
+            ("grant_type", GRANT_DEVICE_CODE),
+            ("device_code", device_code.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(wrong_client["error"], "invalid_grant");
     let approved: Value = client
         .post(format!("{base}/oidc/greendale/token"))
+        .basic_auth("greendale-mcp", Some("chang-secret"))
         .form(&[
             ("grant_type", GRANT_DEVICE_CODE),
             ("device_code", device_code.as_str()),
@@ -299,11 +494,12 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     let dpop_proof = mint_dpop_proof(&key, "POST", &token_url).unwrap();
     let ex1: Value = client
         .post(&token_url)
+        .basic_auth(&service_a.client_id, Some(&service_a.client_secret))
         .header("DPoP", &dpop_proof)
         .form(&[
             ("grant_type", GRANT_TOKEN_EXCHANGE),
             ("subject_token", first_at.as_str()),
-            ("client_id", "service-a"),
+            ("client_id", service_a.client_id.as_str()),
             ("resource", "https://api.greendale.edu/mcp"),
             ("requested_token_type", TOKEN_TYPE_ID_JAG),
         ])
@@ -319,7 +515,10 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     let jag_claims = decode_jwt_payload(&jag_jwt).unwrap();
     assert_eq!(jag_claims["aud"], "https://api.greendale.edu/mcp");
     assert!(jag_claims["cnf"]["jkt"].as_str().is_some());
-    assert_eq!(flatten_act_chain(jag_claims.get("act")), vec!["service-a"]);
+    assert_eq!(
+        flatten_act_chain(jag_claims.get("act")),
+        vec![service_a.client_id.as_str()]
+    );
 
     // Replaying the same DPoP proof must be rejected with invalid_dpop_proof
     let replay_dpop: Value = client
@@ -328,7 +527,8 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
         .form(&[
             ("grant_type", GRANT_TOKEN_EXCHANGE),
             ("subject_token", jag_jwt.as_str()),
-            ("client_id", "service-b"),
+            ("client_id", service_b.client_id.as_str()),
+            ("client_secret", service_b.client_secret.as_str()),
         ])
         .send()
         .await
@@ -338,13 +538,31 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
         .unwrap();
     assert_eq!(replay_dpop["error"], "invalid_dpop_proof");
 
-    // Second delegation hop nests `act` recursively: ["service-b", "service-a"]
-    let ex2: Value = client
+    let missing_proof: Value = client
         .post(&token_url)
         .form(&[
             ("grant_type", GRANT_TOKEN_EXCHANGE),
+            ("subject_token", &jag_jwt),
+            ("client_id", &service_b.client_id),
+            ("client_secret", &service_b.client_secret),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(missing_proof["error"], "invalid_dpop_proof");
+
+    // Second delegation hop uses a new proof from the same key.
+    let ex2: Value = client
+        .post(&token_url)
+        .header("DPoP", mint_dpop_proof(&key, "POST", &token_url).unwrap())
+        .form(&[
+            ("grant_type", GRANT_TOKEN_EXCHANGE),
             ("subject_token", jag_jwt.as_str()),
-            ("client_id", "service-b"),
+            ("client_id", service_b.client_id.as_str()),
+            ("client_secret", service_b.client_secret.as_str()),
         ])
         .send()
         .await
@@ -355,12 +573,14 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     let hop2_claims = decode_jwt_payload(ex2["access_token"].as_str().unwrap()).unwrap();
     assert_eq!(
         flatten_act_chain(hop2_claims.get("act")),
-        vec!["service-b", "service-a"]
+        vec![service_b.client_id.as_str(), service_a.client_id.as_str()]
     );
 
     // 5. SSF/CAEP Continuous Access wired into Lifecycle 2.0 Leaver + RFC 8936 Poll
     let scim = ScimService::new(store.clone());
-    identity.start_leaver(&env.id, &troy.id, scim).unwrap();
+    identity
+        .start_leaver_with_base(&env.id, &troy.id, scim, &base)
+        .unwrap();
     let ssf_meta: Value = client
         .get(format!(
             "{base}/oidc/greendale/.well-known/ssf-configuration"
@@ -378,8 +598,37 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
             .ends_with("/ssf/poll")
     );
 
+    let events = identity.ssf().events(&env.id);
+    assert_eq!(events.len(), 2);
+    let unauthenticated = client
+        .post(format!("{base}/oidc/greendale/ssf/poll"))
+        .json(&json!({"ack":[events[0].jti]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauthenticated.headers()["www-authenticate"],
+        "Bearer realm=\"scimtest\""
+    );
+    assert!(
+        unauthenticated
+            .json::<Value>()
+            .await
+            .unwrap()
+            .get("sets")
+            .is_none()
+    );
+    assert!(
+        identity
+            .ssf()
+            .events(&env.id)
+            .iter()
+            .all(|e| !e.acknowledged)
+    );
     let poll1: Value = client
         .post(format!("{base}/oidc/greendale/ssf/poll"))
+        .basic_auth("greendale-mcp", Some("chang-secret"))
         .json(&json!({"maxEvents": 10}))
         .send()
         .await
@@ -395,12 +644,17 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
     );
     let trust = TrustContext::from_store(&store, None);
     for set_jwt in sets.values() {
+        assert_eq!(
+            key.verify_jwt(set_jwt.as_str().unwrap()).unwrap()["iss"],
+            format!("{base}/oidc/greendale")
+        );
         let rep = inspect(set_jwt.as_str().unwrap(), &trust);
         assert_eq!(rep.verification.state, VerificationState::VerifiedTrusted);
     }
     let jtis: Vec<String> = sets.keys().cloned().collect();
     let poll2: Value = client
         .post(format!("{base}/oidc/greendale/ssf/poll"))
+        .basic_auth("greendale-mcp", Some("chang-secret"))
         .json(&json!({"ack": jtis, "maxEvents": 10}))
         .send()
         .await
@@ -552,4 +806,247 @@ async fn phase3_mcp_dcr_cimd_par_dpop_token_exchange_device_ssf_scim_bulk_and_ld
 
     identity.ldap().stop();
     assert!(!identity.ldap().status().running);
+}
+
+#[test]
+fn registration_rejects_invalid_metadata_and_enforces_environment_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("state.db")).unwrap();
+    let env = store
+        .create_environment(EnvironmentInput {
+            name: "Greendale".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let register = |name: &str, uris: Vec<String>, grants: Vec<String>, method: &str| {
+        store.register_dcr_client(&env.id, name, uris, grants, method)
+    };
+    for uri in [
+        "greendale",
+        "javascript:alert(1)",
+        "https://",
+        "https://greendale.edu/#study",
+        "https://troy:abed@greendale.edu",
+        "https://greendale.edu/\r",
+        &format!("https://greendale.edu/{}", "a".repeat(2048)),
+    ] {
+        assert!(
+            register("Troy", vec![uri.into()], vec![], "").is_err(),
+            "{uri}"
+        );
+    }
+    assert!(register("Troy\n", vec![], vec![], "").is_err());
+    assert!(register(&"A".repeat(257), vec![], vec![], "").is_err());
+    assert!(register("", vec!["https://greendale.edu".into(); 21], vec![], "").is_err());
+    assert!(register("", vec![], vec!["password".into()], "").is_err());
+    assert!(register("", vec![], vec![], "private_key_jwt").is_err());
+    for _ in 0..50 {
+        register("Study Group", vec![], vec![], "").unwrap();
+    }
+    assert!(register("", vec![], vec![], "").is_err());
+}
+
+#[test]
+fn dpop_replay_entries_survive_two_thousand_proofs() {
+    let runtime = scimtest_core::protocols::ProtocolRuntime::new();
+    for i in 0..2003 {
+        assert!(runtime.check_and_record_dpop_jti(&format!("troy-{i}")));
+    }
+    assert!(!runtime.check_and_record_dpop_jti("troy-0"));
+}
+
+#[tokio::test]
+async fn token_exchange_and_poll_only_trust_live_local_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("state.db")).unwrap();
+    let env = store
+        .create_environment(EnvironmentInput {
+            name: "Greendale".into(),
+            settings: SettingsPatch {
+                oidc_enabled: Some(true),
+                oidc_client_id: Some("greendale".into()),
+                oidc_jwt_access_tokens: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    store.seed_sample(&env.id).unwrap();
+    let troy = store
+        .directory(&env.id)
+        .unwrap()
+        .users
+        .into_iter()
+        .find(|u| u.fields.email.contains("troy"))
+        .unwrap();
+    let identity = Identity::new(store.clone());
+    let base = spawn_local(store.clone(), identity.clone()).await;
+    let issuer = format!("{base}/oidc/greendale");
+    let client = reqwest::Client::new();
+    let token_url = format!("{issuer}/token");
+    let basic = || {
+        client
+            .post(&token_url)
+            .basic_auth("greendale", Some(&env.settings.oidc_client_secret))
+    };
+    let exchange = |subject: &str, extra: &[(&str, &str)]| {
+        let mut form = vec![
+            ("grant_type", GRANT_TOKEN_EXCHANGE),
+            ("subject_token", subject),
+        ];
+        form.extend_from_slice(extra);
+        basic().form(&form)
+    };
+    let poll = |token: &str| {
+        client
+            .post(format!("{issuer}/ssf/poll"))
+            .bearer_auth(token)
+            .json(&json!({}))
+    };
+    let key = store.active_signing_key(&env.id).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let claims = json!({"iss":issuer,"sub":troy.id,"exp":now+3600});
+    let sign = |claims: &Value| key.sign_jwt(claims, "at+jwt").unwrap();
+    let valid = sign(&claims);
+    let missing = client
+        .post(&token_url)
+        .form(&[
+            ("grant_type", GRANT_TOKEN_EXCHANGE),
+            ("subject_token", valid.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    let mut invalid = vec![
+        "unknown-opaque".to_owned(),
+        format!("{}.AA", valid.rsplit_once('.').unwrap().0),
+        key.sign_jwt(&claims, "secevent+jwt").unwrap(),
+        key.sign_jwt(&claims, "logout+jwt").unwrap(),
+        key.sign_jwt(&claims, "dpop+jwt").unwrap(),
+        key.sign_jwt_with_header(&claims, &json!({"alg":"RS256","kid":key.stored.kid}))
+            .unwrap(),
+        key.sign_jwt_with_header(&claims, &json!({"alg":"RS256","kid":"abed","typ":"JWT"}))
+            .unwrap(),
+    ];
+    for (field, value) in [
+        ("exp", json!(now - 1)),
+        ("exp", Value::Null),
+        ("nbf", json!(now + 120)),
+        ("iss", json!("https://citycollege.example")),
+        ("sub", json!("unknown-user")),
+    ] {
+        let mut modified = claims.clone();
+        modified[field] = value;
+        invalid.push(sign(&modified));
+    }
+    let mut deep = claims.clone();
+    let mut chain = json!({"sub":"Troy"});
+    for _ in 1..16 {
+        chain = json!({"sub":"Abed","act":chain});
+    }
+    deep["act"] = chain;
+    invalid.push(sign(&deep));
+    for subject in invalid {
+        let result = exchange(&subject, &[]).send().await.unwrap();
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            result.json::<Value>().await.unwrap()["error"],
+            "invalid_grant"
+        );
+    }
+    for (field, value, expected) in [
+        ("scope", "openid", "invalid_scope"),
+        ("subject_token_type", TOKEN_TYPE_ID_JAG, "invalid_grant"),
+        ("actor_token", "invalid", "invalid_grant"),
+        ("actor_token_type", TOKEN_TYPE_ID_JAG, "invalid_request"),
+        ("requested_token_type", "unknown", "invalid_request"),
+        ("resource", "greendale\n", "invalid_request"),
+        ("audience", &"x".repeat(2049), "invalid_request"),
+    ] {
+        let result = exchange(&valid, &[(field, value)]).send().await.unwrap();
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(result.json::<Value>().await.unwrap()["error"], expected);
+    }
+    let id_token = key.sign_jwt(&claims, "JWT").unwrap();
+    assert_eq!(
+        poll(&id_token).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let exchanged: Value = exchange(&id_token, &[])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(exchanged["scope"], "openid");
+    let opaque: Value = basic()
+        .form(&[
+            ("grant_type", "client_credentials"),
+            ("scope", "openid email"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let opaque = opaque["access_token"].as_str().unwrap();
+    assert!(!opaque.contains('.'));
+    let result: Value = exchange(opaque, &[("scope", "email"), ("actor_token", &valid)])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result["scope"], "email");
+    let jwt = result["access_token"].as_str().unwrap();
+    let verified = key.verify_jwt(jwt).unwrap();
+    assert_eq!(verified["act"]["sub"], troy.id);
+    assert_eq!(verified["sub"], "greendale");
+    for token in [opaque, jwt, &valid] {
+        assert_eq!(poll(token).send().await.unwrap().status(), StatusCode::OK);
+    }
+    client
+        .post(format!("{issuer}/revoke"))
+        .basic_auth("greendale", Some(&env.settings.oidc_client_secret))
+        .form(&[("token", jwt)])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    store
+        .update_user(
+            &env.id,
+            &troy.id,
+            UserPatch {
+                active: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for token in [jwt, &valid] {
+        assert_eq!(
+            poll(token).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let denied: Value = exchange(token, &[])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(denied["error"], "invalid_grant");
+    }
+    let mut config = store.ssf_config(&env.id).unwrap();
+    config.enabled = false;
+    store.save_ssf_config(&config).unwrap();
+    assert_eq!(
+        poll(opaque).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 }

@@ -148,6 +148,20 @@ async fn api_rejects_missing_credentials_wrong_hosts_and_cross_origin_mutations(
                 .unwrap();
         assert!(body["error"].is_string(), "{name}");
     }
+    let duplicate = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/environments")
+                .header("Host", HOST)
+                .header("X-Scimtest-Instance-Token", TOKEN)
+                .header("X-Scimtest-Instance-Token", TOKEN)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::UNAUTHORIZED);
     let (status, _) = request(&app, "GET", "/-/ready", json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let response = app

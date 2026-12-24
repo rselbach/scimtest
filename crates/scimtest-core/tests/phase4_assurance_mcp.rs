@@ -5,8 +5,9 @@ use scimtest_core::{
     Store,
     api::{public_router, router_with_identity},
     assurance::{
-        ConformancePack, check_target_safety, export_markdown, export_pdf, export_sarif,
-        run_42_probe_security_gauntlet, run_conformance_pack,
+        CheckOutcome, ConformancePack, check_target_safety, check_target_safety_resolved,
+        export_markdown, export_pdf, export_sarif, run_42_probe_security_gauntlet,
+        run_conformance_pack,
     },
     configuration::SettingsPatch,
     model::{EnvironmentInput, EnvironmentPatch},
@@ -27,6 +28,47 @@ async fn spawn_local(store: Store, identity: Identity, token: &str) -> String {
         axum::serve(listener, router).await.unwrap();
     });
     format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn oidc_only_gauntlet_checks_saml_audience_even_without_an_entity_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("state.db")).unwrap();
+    let env = store
+        .create_environment(EnvironmentInput {
+            name: "Greendale".into(),
+            settings: SettingsPatch {
+                oidc_enabled: Some(true),
+                oidc_client_id: Some("greendale-web".into()),
+                oidc_client_secret: Some("greendale-secret".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(env.settings.saml_entity_id.is_empty());
+    let base = spawn_local(store.clone(), Identity::new(store.clone()), "greendale").await;
+    let report = run_42_probe_security_gauntlet(&store, &env.id, &base, false)
+        .await
+        .unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.id == "SAML-AUD-01" && f.outcome == CheckOutcome::Pass)
+    );
+    assert_eq!(
+        (report.passed, report.failed, report.grade.as_str()),
+        (34, 0, "A")
+    );
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|f| f.outcome == CheckOutcome::Skipped)
+            .count(),
+        8
+    );
 }
 
 #[tokio::test]
@@ -83,6 +125,25 @@ async fn phase4_conformance_gauntlet_exports_sanitized_project_and_mcp_bridge() 
     ));
     assert!(check_target_safety("http://127.0.0.1:8080/scim/v2", false).is_ok());
 
+    for ip in [
+        "::",
+        "::ffff:169.254.169.254",
+        "::ffff:0.0.0.0",
+        "fe80::1",
+        "fd00:ec2::254",
+    ] {
+        assert!(check_target_safety(&format!("http://[{ip}]/"), true).is_err());
+    }
+    for host in ["127.0.0.1", "[::1]", "localhost"] {
+        let (_, addrs) =
+            check_target_safety_resolved(&format!("http://{host}:8090"), false).unwrap();
+        assert!(!addrs.is_empty());
+        assert!(
+            addrs
+                .iter()
+                .all(|a| a.ip().is_loopback() && a.port() == 8090)
+        );
+    }
     // 2. Conformance Packs (Entra SCIM Gallery + OIDC/SAML/MCP) with guaranteed teardown!
     let before_users = store
         .directory(&env.id)
@@ -138,6 +199,57 @@ async fn phase4_conformance_gauntlet_exports_sanitized_project_and_mcp_bridge() 
         .filter(|f| f.outcome != scimtest_core::assurance::CheckOutcome::Pass)
         .collect();
     assert_eq!(gauntlet.grade, "A", "failed probes: {failed_probes:?}");
+    assert!(failed_probes.is_empty(), "{failed_probes:?}");
+    assert_eq!(gauntlet.passed, 42);
+    let second = run_42_probe_security_gauntlet(&store, &env.id, &base, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        second.attestation.public_key_b64url,
+        gauntlet.attestation.public_key_b64url
+    );
+    assert_eq!(
+        store
+            .directory(&env.id)
+            .unwrap()
+            .users
+            .iter()
+            .filter(|u| !u.deleted)
+            .count(),
+        before_users
+    );
+    let mut open_cfg = mock_cfg.clone();
+    open_cfg.bearer_token.clear();
+    store.save_scim_server_config(&open_cfg).unwrap();
+    let open = run_42_probe_security_gauntlet(&store, &env.id, &base, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        open.findings
+            .iter()
+            .find(|f| f.id == "SCIM-SEC-01")
+            .unwrap()
+            .outcome,
+        CheckOutcome::Fail
+    );
+    open_cfg.enabled = false;
+    store.save_scim_server_config(&open_cfg).unwrap();
+    let disabled = run_42_probe_security_gauntlet(&store, &env.id, &base, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        (disabled.passed, disabled.failed, disabled.grade.as_str()),
+        (34, 0, "A")
+    );
+    assert_eq!(
+        disabled
+            .findings
+            .iter()
+            .filter(|f| f.id.starts_with("SCIM-SEC-") && f.outcome == CheckOutcome::Skipped)
+            .count(),
+        8
+    );
+    store.save_scim_server_config(&mock_cfg).unwrap();
 
     // Verify Ed25519 signature cryptographically
     let pk_bytes: [u8; 32] = URL_SAFE_NO_PAD
@@ -206,6 +318,32 @@ async fn phase4_conformance_gauntlet_exports_sanitized_project_and_mcp_bridge() 
         .unwrap();
     assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
+    let empty = spawn_local(store.clone(), identity.clone(), "").await;
+    for (url, auth, origin, expected) in [
+        (&empty, "Bearer greendale", None, 401),
+        (&base, "Bearer wrong", None, 401),
+        (&base, "Bearer local-mcp-token extra", None, 401),
+        (
+            &base,
+            "Bearer local-mcp-token",
+            Some("https://evil.example"),
+            403,
+        ),
+        (&base, "BeArEr local-mcp-token", None, 200),
+    ] {
+        let mut request = client
+            .post(format!("{url}/mcp"))
+            .header("Authorization", auth);
+        if let Some(origin) = origin {
+            request = request.header("Origin", origin);
+        }
+        let response = request
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
     let list_resp: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth("local-mcp-token")
@@ -312,4 +450,58 @@ async fn phase4_conformance_gauntlet_exports_sanitized_project_and_mcp_bridge() 
         .await
         .unwrap();
     assert_eq!(pub_mcp.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn import_reads_only_scimtest_secret_references() {
+    // Set a known environment on an isolated process, never on parallel tests.
+    if std::env::var("SCIMTEST_OIDC_CLIENT_SECRET").as_deref() != Ok("greendale-secret") {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "import_reads_only_scimtest_secret_references"])
+            .env("SCIMTEST_OIDC_CLIENT_SECRET", "greendale-secret")
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("state.db")).unwrap();
+    let env = store
+        .create_environment(EnvironmentInput {
+            name: "Greendale".into(),
+            settings: SettingsPatch {
+                oidc_enabled: Some(true),
+                oidc_client_id: Some("greendale".into()),
+                scim_enabled: Some(true),
+                scim_base_url: Some("https://greendale.example/scim".into()),
+                scim_bearer_token: Some("greendale".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let mut bundle = store.export_sanitized_project(&env.id).unwrap();
+    bundle.oidc_client_secret_ref = "${SCIMTEST_OIDC_CLIENT_SECRET}".into();
+    bundle.scim_bearer_token_ref = "${PATH}".into();
+    bundle.mock_scim_enabled = true;
+    bundle.mock_scim_bearer_token_ref = "${HOME}".into();
+    let imported = store.import_sanitized_project(&bundle).unwrap();
+    assert_eq!(imported.settings.oidc_client_secret, "greendale-secret");
+    assert!(
+        imported
+            .settings
+            .scim_bearer_token
+            .starts_with("ephemeral_")
+    );
+    assert!(
+        store
+            .scim_server_config(&imported.id)
+            .unwrap()
+            .bearer_token
+            .starts_with("ephemeral_")
+    );
 }

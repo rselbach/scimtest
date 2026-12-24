@@ -60,7 +60,27 @@ async fn browser_download_and_authenticated_api_export_the_same_connection_value
     let environment = environment(&store);
     let app = api::router(store.clone(), TOKEN.into(), HOST.into());
     let path = format!("/apps/{}/config.json", environment.id);
-    let (status, headers, browser) = get(app.clone(), &path, HOST, false).await;
+    assert_eq!(
+        get(app.clone(), &path, HOST, false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let disabled = api::router(store.clone(), String::new(), HOST.into());
+    assert_eq!(
+        get(disabled, &path, HOST, false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let foreign = Request::builder()
+        .uri(&path)
+        .header("Host", HOST)
+        .header("X-Scimtest-Instance-Token", TOKEN)
+        .header("Origin", "https://citycollege.example")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(foreign).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let (status, headers, browser) = get(app.clone(), &path, HOST, true).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     let (status, _, api) = get(
@@ -122,7 +142,7 @@ async fn browser_download_and_authenticated_api_export_the_same_connection_value
         StatusCode::MISDIRECTED_REQUEST
     );
     assert_eq!(
-        get(app.clone(), "/apps/missing/config.json", HOST, false)
+        get(app.clone(), "/apps/missing/config.json", HOST, true)
             .await
             .0,
         StatusCode::NOT_FOUND
@@ -160,7 +180,7 @@ async fn public_clients_jwt_audiences_and_configured_origins_follow_go_omission_
         .unwrap();
     let app = api::router(store.clone(), TOKEN.into(), HOST.into());
     let path = format!("/apps/{}/config.json", environment.id);
-    let (_, _, config) = get(app.clone(), &path, HOST, false).await;
+    let (_, _, config) = get(app.clone(), &path, HOST, true).await;
     assert!(config["oidc"].get("client_secret").is_none());
     assert_eq!(config["oidc"]["access_token_audience"], "greendale-portal");
     store
@@ -169,7 +189,7 @@ async fn public_clients_jwt_audiences_and_configured_origins_follow_go_omission_
             ..Default::default()
         })
         .unwrap();
-    let (_, _, config) = get(app.clone(), &path, HOST, false).await;
+    let (_, _, config) = get(app.clone(), &path, HOST, true).await;
     assert_eq!(
         config["oidc"]["issuer"],
         format!("https://{HOST}/oidc/greendale")
@@ -192,7 +212,7 @@ async fn public_clients_jwt_audiences_and_configured_origins_follow_go_omission_
             },
         )
         .unwrap();
-    let (_, _, config) = get(app, &path, HOST, false).await;
+    let (_, _, config) = get(app, &path, HOST, true).await;
     assert_eq!(
         config["oidc"]["issuer"],
         "https://identity.greendale.example/prefix/oidc/greendale"

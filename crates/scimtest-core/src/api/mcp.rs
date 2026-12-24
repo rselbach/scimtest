@@ -3,8 +3,9 @@
 
 use axum::{
     Json, Router,
-    extract::State,
-    http::{HeaderMap, StatusCode, header},
+    extract::{Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -23,6 +24,7 @@ use crate::{
 pub(super) fn router(state: ApiState) -> Router {
     Router::new()
         .route("/mcp", post(handle_mcp))
+        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .with_state(state)
 }
 
@@ -64,32 +66,36 @@ fn rpc_err(id: Value, code: i64, message: &str) -> Response {
         .into_response()
 }
 
-async fn handle_mcp(
-    State(state): State<ApiState>,
-    headers: HeaderMap,
-    Json(req): Json<RpcRequest>,
-) -> Response {
+async fn authenticate(State(state): State<ApiState>, request: Request, next: Next) -> Response {
     if state.tunneled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !state.token.is_empty() {
-        let auth = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let provided = auth
-            .strip_prefix("Bearer ")
-            .or_else(|| auth.strip_prefix("bearer "))
-            .unwrap_or("");
-        if provided != state.token {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error": "Invalid or missing local MCP bearer token"})),
-            )
-                .into_response();
-        }
+    if super::request::cross_origin(&request) {
+        return StatusCode::FORBIDDEN.into_response();
     }
+    let mut values = request.headers().get_all(header::AUTHORIZATION).iter();
+    let authenticated = !state.token.is_empty()
+        && values
+            .next()
+            .filter(|_| values.next().is_none())
+            .and_then(|v| v.to_str().ok())
+            .and_then(|auth| auth.split_once(' '))
+            .is_some_and(|(scheme, token)| {
+                scheme.eq_ignore_ascii_case("Bearer")
+                    && !token.contains(char::is_whitespace)
+                    && crate::oidc::constant_equal(token, &state.token)
+            });
+    if !authenticated {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Invalid or missing local MCP bearer token"})),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
 
+async fn handle_mcp(State(state): State<ApiState>, Json(req): Json<RpcRequest>) -> Response {
     match req.method.as_str() {
         "initialize" => rpc_ok(
             req.id,

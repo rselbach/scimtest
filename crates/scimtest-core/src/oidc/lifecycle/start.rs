@@ -142,6 +142,16 @@ impl Identity {
         user_id: &str,
         scim: scim::Service,
     ) -> Result<LifecycleRun> {
+        self.start_leaver_with_base(id, user_id, scim, "")
+    }
+
+    pub fn start_leaver_with_base(
+        &self,
+        id: &str,
+        user_id: &str,
+        scim: scim::Service,
+        base: &str,
+    ) -> Result<LifecycleRun> {
         let directory = self.0.store.directory(id)?;
         let user = directory
             .users
@@ -216,8 +226,20 @@ impl Identity {
             && ssf_cfg.enabled
             && ssf_cfg.auto_emit_on_leaver
             && !user.fields.email.trim().is_empty()
+            && let Some(issuer) = ended
+                .iter()
+                .find(|s| !s.issuer.trim().is_empty())
+                .map(|s| s.issuer.clone())
+                .or_else(|| {
+                    (!base.trim().is_empty()).then(|| {
+                        format!(
+                            "{}/oidc/{}",
+                            base.trim().trim_end_matches('/'),
+                            environment.slug
+                        )
+                    })
+                })
         {
-            let issuer = format!("http://127.0.0.1:8080/oidc/{}", environment.slug);
             for ev in [
                 crate::ssf::SsfEventType::SessionRevoked,
                 crate::ssf::SsfEventType::AccountDisabled,

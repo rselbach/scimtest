@@ -79,6 +79,18 @@ async fn export_boundary(State(state): State<ApiState>, request: Request, next: 
         != Some(&state.host)
     {
         ApiError(StatusCode::FORBIDDEN, "Invalid local host".into()).into_response()
+    } else if super::request::cross_origin(&request) {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "cross-origin API request rejected".into(),
+        )
+        .into_response()
+    } else if !super::request::valid_instance_token(&state, &request) {
+        ApiError(
+            StatusCode::UNAUTHORIZED,
+            "valid instance token required".into(),
+        )
+        .into_response()
     } else {
         next.run(request).await
     };

@@ -89,7 +89,7 @@ pub(crate) async fn upgrade(
     {
         let origin = origin.strip_prefix("https://").unwrap_or(origin);
         let origin = origin.strip_prefix("http://").unwrap_or(origin);
-        if !state.public_host(origin) {
+        if !state.public_host(origin, peer) {
             return error(
                 StatusCode::FORBIDDEN,
                 "websocket: request origin not allowed by Upgrader.CheckOrigin",

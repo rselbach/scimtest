@@ -327,7 +327,13 @@ async fn public_listener_strips_only_its_prefix_limits_choosers_and_keeps_admin_
                     ))
     );
     let authorize = "/oidc/greendale/authorize?client_id=study-group&response_type=code&scope=openid&redirect_uri=https%3A%2F%2Fgreendale.example%2Fcallback";
-    for visitor in ["", "203.0.113.8", "invalid", "203.0.113.8, 203.0.113.7"] {
+    for visitor in [
+        "",
+        "203.0.113.8",
+        "invalid",
+        "203.0.113.8, 203.0.113.7",
+        "203.0.113.7, 192.0.2.3",
+    ] {
         assert_eq!(
             public(
                 &mut server,
@@ -346,11 +352,11 @@ async fn public_listener_strips_only_its_prefix_limits_choosers_and_keeps_admin_
             403
         );
     }
-    for visitor in [
-        "203.0.113.7",
-        "::ffff:203.0.113.7",
-        "203.0.113.7, 192.0.2.3",
-    ] {
+    for addresses in [vec![], vec!["203.0.113.7", "203.0.113.7"]] {
+        server.send(json!({"type":"request","stream_id":7,"method":"GET","path":format!("/greendale{authorize}"),"header":{"X-Forwarded-For":addresses}}));
+        assert_eq!(server.receive().await["status_code"], 403);
+    }
+    for visitor in ["203.0.113.7", "::ffff:203.0.113.7"] {
         let (status, _, body) = public(
             &mut server,
             "GET",
@@ -361,7 +367,7 @@ async fn public_listener_strips_only_its_prefix_limits_choosers_and_keeps_admin_
         assert_eq!(status, 200, "{body}");
         assert!(body.contains("id=\"chooser-form\""));
         assert!(body.contains("method=\"post\""));
-        assert!(body.contains("action=\"\""));
+        assert!(body.contains("action=\"authorize\""));
     }
     let arbitrary = authorize.replace("greendale.example", "citycollege.example");
     assert_eq!(
@@ -472,6 +478,22 @@ async fn public_router_exposes_exact_tunnel_routes_and_blocks_local_routes() {
         .active_signing_key(&environment.id)
         .unwrap();
     app.wait(|snapshot| snapshot.connected).await;
+
+    let (status, _, _) = public(
+        &mut server,
+        "POST",
+        "/greendale/oidc/greendale/register",
+        "203.0.113.7",
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert!(
+        app.runtime
+            .store
+            .dcr_clients(&environment.id)
+            .unwrap()
+            .is_empty()
+    );
 
     // Opt-in surfaces (Mock SCIM Server & Reverse RP/SP) must fail closed (404) by default
     for opt_in_off in [

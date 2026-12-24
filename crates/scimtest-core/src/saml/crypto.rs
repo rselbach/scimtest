@@ -11,7 +11,7 @@ use bergshamra::{
 };
 use rand::RngCore;
 use rsa::{Oaep, RsaPublicKey, pkcs8::DecodePublicKey};
-use sha1::Sha1;
+use sha2::Sha256;
 
 pub fn sign_xml(xml: &str, key: &SigningKey) -> Result<String, Error> {
     let document = uppsala::parse(xml).map_err(crypto_error)?;
@@ -170,13 +170,13 @@ pub fn encrypt_assertion(
             .map_err(crypto_error)?,
     };
     let wrapped = public
-        .encrypt(&mut rand::rngs::OsRng, Oaep::new::<Sha1>(), &key)
+        .encrypt(&mut rand::rngs::OsRng, Oaep::new::<Sha256>(), &key)
         .map_err(crypto_error)?;
     let data = STANDARD.encode([nonce.as_slice(), ciphertext.as_slice()].concat());
     let wrapped = STANDARD.encode(wrapped);
     let certificate = STANDARD.encode(&pem.contents);
     Ok(format!(
-        r#"<saml:EncryptedAssertion xmlns:saml="{ASSERTION_NS}"><xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#" xmlns:ds="{DSIG_NS}" Type="http://www.w3.org/2001/04/xmlenc#Element"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#{algorithm}"/><ds:KeyInfo><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/><ds:KeyInfo><ds:X509Data><ds:X509Certificate>{certificate}</ds:X509Certificate></ds:X509Data></ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{wrapped}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{data}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedData></saml:EncryptedAssertion>"#
+        r#"<saml:EncryptedAssertion xmlns:saml="{ASSERTION_NS}"><xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#" xmlns:ds="{DSIG_NS}" Type="http://www.w3.org/2001/04/xmlenc#Element"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#{algorithm}"/><ds:KeyInfo><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#rsa-oaep"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><xenc11:MGF xmlns:xenc11="http://www.w3.org/2009/xmlenc11#" Algorithm="http://www.w3.org/2009/xmlenc11#mgf1sha256"/></xenc:EncryptionMethod><ds:KeyInfo><ds:X509Data><ds:X509Certificate>{certificate}</ds:X509Certificate></ds:X509Data></ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{wrapped}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{data}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedData></saml:EncryptedAssertion>"#
     ))
 }
 pub(super) fn named(document: &Document<'_>, node: NodeId, namespace: &str, name: &str) -> bool {

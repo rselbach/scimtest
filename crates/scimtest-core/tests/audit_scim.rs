@@ -720,3 +720,37 @@ async fn scim_create_user_rejects_traversal_remote_id() {
     );
     task.abort();
 }
+
+#[test]
+fn restored_live_groups_require_existing_non_deleted_members() {
+    let mut backup = StateBackup {
+        version: 1,
+        state: BackupState {
+            groups: vec![Group {
+                id: "study-group".into(),
+                fields: GroupInput {
+                    display_name: "Study Group".into(),
+                    member_ids: vec!["troy".into()],
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        validate_restored_backup(&mut backup, &[]),
+        Err(Error::Validation(_))
+    ));
+    backup.state.users.push(User {
+        id: "troy".into(),
+        deleted: true,
+        ..Default::default()
+    });
+    assert!(matches!(
+        validate_restored_backup(&mut backup, &[]),
+        Err(Error::Validation(_))
+    ));
+    backup.state.groups[0].deleted = true;
+    validate_restored_backup(&mut backup, &[]).unwrap();
+}

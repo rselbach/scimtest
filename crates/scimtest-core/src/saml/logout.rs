@@ -117,6 +117,11 @@ impl LogoutMessage {
             )));
         }
         if settings.saml_request_certificate_pem.is_empty() {
+            if !self.response {
+                return Err(Error::Validation(
+                    "SAML LogoutRequest requires a configured SP signing certificate".into(),
+                ));
+            }
             return Ok(false);
         }
         if self.binding == REDIRECT_BINDING {
@@ -135,13 +140,13 @@ impl LogoutMessage {
         }
         Ok(true)
     }
-    pub fn check(&self, destination: &str, signed: bool, now: DateTime<Utc>) -> Result<(), Error> {
-        if self.destination.is_empty() && signed {
+    pub fn check(&self, destination: &str, now: DateTime<Utc>) -> Result<(), Error> {
+        if self.destination.is_empty() {
             return Err(Error::Validation(format!(
-                "signed SAML logout message must carry Destination {destination}"
+                "SAML logout message must carry Destination {destination}"
             )));
         }
-        if !self.destination.is_empty() && self.destination != destination {
+        if self.destination != destination {
             return Err(Error::Validation(format!(
                 "SAML logout destination does not match {destination}"
             )));

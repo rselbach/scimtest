@@ -198,13 +198,13 @@ async fn network_login_and_pending_limits_expire_and_repeated_bindings_replace_a
     assert!(
         app.server
             .0
-            .begin_enrollment(app.binding(34, ""), "2001:db8:1234:5678::4")
+            .begin_enrollment(app.binding(34, ""), "2001:db8:1234:5679::4")
             .is_err()
     );
     assert!(
         app.server
             .0
-            .begin_enrollment(app.binding(34, ""), "2001:db8:1234:5679::1")
+            .begin_enrollment(app.binding(34, ""), "2001:db8:1235:5679::1")
             .is_ok()
     );
     for _ in 0..20 {

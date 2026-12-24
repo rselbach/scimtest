@@ -2,7 +2,6 @@ use std::{
     collections::HashMap,
     io::Write,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use base64::{
@@ -393,13 +392,9 @@ pub async fn fetch_oidc_discovery_into(
     } else {
         format!("{trimmed}/.well-known/openid-configuration")
     };
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|err| Error::Validation(format!("HTTP client error: {err}")))?;
+    let (client, url) = crate::assurance::guarded_endpoint(&url, true).await?;
     let resp = client
-        .get(&url)
+        .get(url)
         .send()
         .await
         .map_err(|err| Error::Validation(format!("Fetch discovery failed: {err}")))?;

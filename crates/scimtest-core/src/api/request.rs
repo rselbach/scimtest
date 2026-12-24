@@ -145,62 +145,43 @@ fn null_field(value: &Value, path: &str) -> Option<String> {
 }
 
 pub(super) fn cross_origin(request: &Request) -> bool {
-    if matches!(
-        *request.method(),
-        Method::GET | Method::HEAD | Method::OPTIONS
-    ) {
-        return false;
-    }
-    match request
-        .headers()
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
+    let headers = request.headers();
+    if headers
+        .get_all("sec-fetch-site")
+        .iter()
+        .any(|v| !matches!(v.as_bytes(), b"same-origin" | b"none"))
     {
-        "same-origin" | "none" => return false,
-        "" => {}
-        _ => return true,
-    }
-    let Some(origin) = request
-        .headers()
-        .get(header::ORIGIN)
-        .filter(|value| !value.is_empty())
-    else {
-        return false;
-    };
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let Some(origin) = origin
-        .to_str()
-        .ok()
-        .and_then(|value| value.parse::<axum::http::Uri>().ok())
-    else {
         return true;
-    };
-    origin
-        .authority()
-        .is_none_or(|authority| authority.as_str() != host)
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    origins.next().is_some_and(|origin| {
+        origins.next().is_some() || origin.as_bytes() != format!("http://{host}").as_bytes()
+    })
 }
+
+pub(super) fn valid_instance_token(state: &ApiState, request: &Request) -> bool {
+    let mut tokens = request
+        .headers()
+        .get_all("X-Scimtest-Instance-Token")
+        .iter();
+    !state.token.is_empty()
+        && tokens
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|token| crate::oidc::constant_equal(token, &state.token))
+        && tokens.next().is_none()
+}
+
 pub(super) async fn authenticate(
     State(state): State<ApiState>,
     request: Request,
     next: Next,
 ) -> Response {
-    let token = request
-        .headers()
-        .get("X-Scimtest-Instance-Token")
-        .map(|value| value.as_bytes())
-        .unwrap_or_default();
-    let valid_token = !state.token.is_empty()
-        && token.len() == state.token.len()
-        && token
-            .iter()
-            .zip(state.token.as_bytes())
-            .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
-            == 0;
+    let valid_token = valid_instance_token(&state, &request);
     let path = request
         .extensions()
         .get::<MatchedPath>()

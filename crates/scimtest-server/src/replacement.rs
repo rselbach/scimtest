@@ -9,6 +9,7 @@ use axum::{extract::Request, http::StatusCode, response::Response};
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use serde_json::json;
+use std::net::SocketAddr;
 
 const COOKIE: &str = "scimtest_enrollment_replacement";
 const EXPIRED: &str = "installation replacement is invalid or expired";
@@ -150,11 +151,11 @@ impl State {
         Ok(response)
     }
 
-    pub async fn replace_enrollment(&self, request: Request) -> Response {
+    pub async fn replace_enrollment(&self, request: Request, peer: SocketAddr) -> Response {
         if request.method() != "POST" {
             return auth::method_not_allowed("POST");
         }
-        if !self.allowed_mutation(&request) {
+        if !self.allowed_mutation(&request, peer) {
             return error(StatusCode::FORBIDDEN, "invalid replacement origin");
         }
         let token = auth::cookie(request.headers(), &self.cookie_name(COOKIE))

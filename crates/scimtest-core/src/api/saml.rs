@@ -146,7 +146,7 @@ async fn sso_post(
         crate::saml::unique_raw_query_value(&query, "RelayState", false)?;
     }
     let mut values = original.clone();
-    values.extend(oidc::form(&headers, &bytes)?);
+    chooser::merge_submission(&mut values, oidc::form(&headers, &bytes)?);
     if let Some(message) = original
         .get("SAMLRequest")
         .filter(|value| !value.is_empty())
@@ -172,12 +172,13 @@ async fn sso(
     let state_for_cookie = state.clone();
     oidc::protocol(state.clone(),move |identity,store| {
         let base = keys::effective_base(&store,&state.tunnel,&state.host,&headers)?;
+        if post && !json_response {
+            chooser::verify_submission(&state, &slug, "saml", &headers, &values)?;
+        }
         let outcome = identity.saml_sign_in(&slug,&values,&oidc::cookie(&headers,&slug),&base,&query,post)?;
         match outcome {
             SamlAuthorization::Chooser { directory,options } if !json_response=>{
-                let mut response = Html(oidc::chooser("SAML sign-in",&directory,&values,&options)).into_response();
-                oidc::apply_security_headers(&mut response);
-                Ok(response)
+                chooser::render(&state, "saml", &headers, &directory, &values, options)
             }
             SamlAuthorization::Chooser { .. }=>Err(ProtocolError::new("invalid_request","active user is required")),
             SamlAuthorization::Response { acs_url,saml_response,relay_state,session }=>{

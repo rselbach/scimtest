@@ -271,15 +271,17 @@ fn resolve_secret_ref(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if let Some(var) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-        return std::env::var(var).unwrap_or_else(|_| {
-            format!(
-                "ephemeral_{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..12]
-            )
-        });
+    let reference = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}'));
+    if let Some(var) = reference
+        && var.starts_with("SCIMTEST_")
+        && var
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && let Ok(value) = std::env::var(var)
+    {
+        return value;
     }
-    if trimmed == "ephemeral:auto" {
+    if reference.is_some() || trimmed == "ephemeral:auto" {
         return format!(
             "ephemeral_{}",
             &uuid::Uuid::new_v4().simple().to_string()[..12]

@@ -1,3 +1,4 @@
+mod chooser;
 use axum::{
     Router,
     body::Body,
@@ -177,15 +178,12 @@ async fn saml_and_oidc_share_browser_sessions_and_fresh_authentication_rules() {
     let (status, _, body) = f.send("GET", "/saml/greendale/sso", "", false, "").await;
     assert_eq!(status, StatusCode::OK);
     assert!(String::from_utf8_lossy(&body).contains("SAML sign-in"));
-    let path = format!(
-        "/saml/greendale/sso?{}",
-        query(&[
-            ("user_id", f.troy.clone()),
-            ("authn_strength", "mfa".into()),
-            ("RelayState", "study-group".into())
-        ])
-    );
-    let (status, headers, body) = f.send("GET", &path, "", false, "").await;
+    let form = query(&[
+        ("user_id", f.troy.clone()),
+        ("authn_strength", "mfa".into()),
+        ("RelayState", "study-group".into()),
+    ]);
+    let (status, headers, body) = chooser::submit(&f.app, "/saml/greendale/sso", &form, "").await;
     assert_eq!(status, StatusCode::OK);
     let cookie = session_cookie(&headers);
     let xml = posted_xml(&body);
@@ -250,22 +248,18 @@ async fn saml_and_oidc_share_browser_sessions_and_fresh_authentication_rules() {
         json!(["saml", "oidc"])
     );
     assert_eq!(sessions["sessions"][0]["saml_session_index"], session);
-    let path = format!(
-        "/saml/greendale/sso?{}",
-        query(&[
-            ("continue_session", "1".into()),
-            ("SAMLRequest", STANDARD.encode(f.authn_request(true)))
-        ])
-    );
+    let form = query(&[
+        ("continue_session", "1".into()),
+        ("SAMLRequest", STANDARD.encode(f.authn_request(true))),
+    ]);
     assert_eq!(
-        f.send("GET", &path, "", false, &cookie).await.0,
+        chooser::submit(&f.app, "/saml/greendale/sso", &form, &cookie)
+            .await
+            .0,
         StatusCode::BAD_REQUEST
     );
-    let path = format!(
-        "/saml/greendale/sso?{}",
-        query(&[("user_id", f.abed.clone())])
-    );
-    let (_, headers, _) = f.send("GET", &path, "", false, &cookie).await;
+    let form = query(&[("user_id", f.abed.clone())]);
+    let (_, headers, _) = chooser::submit(&f.app, "/saml/greendale/sso", &form, &cookie).await;
     assert_ne!(session_cookie(&headers), cookie);
     let sessions = f.admin("/sessions").await;
     assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
@@ -384,15 +378,13 @@ async fn json_saml_sign_in_checks_pinned_post_signatures_before_choosing_a_user(
 #[tokio::test]
 async fn a_cookie_from_another_environment_does_not_end_its_session() {
     let f = Fixture::new();
-    let (_, headers, _) = f
-        .send(
-            "POST",
-            "/saml/greendale/sso",
-            &query(&[("user_id", f.troy.clone())]),
-            false,
-            "",
-        )
-        .await;
+    let (_, headers, _) = chooser::submit(
+        &f.app,
+        "/saml/greendale/sso",
+        &query(&[("user_id", f.troy.clone())]),
+        "",
+    )
+    .await;
     let original = session_cookie(&headers);
     let environment = f
         .store
@@ -423,15 +415,13 @@ async fn a_cookie_from_another_environment_does_not_end_its_session() {
         environment.slug,
         original.split_once('=').unwrap().1
     );
-    let (status, headers, body) = f
-        .send(
-            "POST",
-            &format!("/saml/{}/sso", environment.slug),
-            &query(&[("user_id", user.id)]),
-            false,
-            &forged,
-        )
-        .await;
+    let (status, headers, body) = chooser::submit(
+        &f.app,
+        &format!("/saml/{}/sso", environment.slug),
+        &query(&[("user_id", user.id)]),
+        &forged,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     assert_ne!(
         session_cookie(&headers).split_once('=').unwrap().1,
@@ -442,5 +432,76 @@ async fn a_cookie_from_another_environment_does_not_end_its_session() {
     assert_eq!(
         sessions["sessions"][0]["session_id"],
         original.split_once('=').unwrap().1
+    );
+}
+
+#[tokio::test]
+async fn only_signed_sp_logout_with_destination_can_end_a_live_session() {
+    use scimtest_core::saml::{build_logout_request, sign_xml};
+    let f = Fixture::new();
+    let form = query(&[("user_id", f.troy.clone())]);
+    let (status, headers, _) = chooser::submit(&f.app, "/saml/greendale/sso", &form, "").await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = session_cookie(&headers);
+    let sessions = f.admin("/sessions").await;
+    let session = &sessions["sessions"][0];
+    let path = "/saml/greendale/slo";
+    let destination = format!("http://{HOST}{path}");
+    let (_, xml) = build_logout_request(
+        "urn:greendale:sp",
+        &destination,
+        "troy@greendale.edu",
+        "",
+        session["saml_session_index"].as_str().unwrap(),
+        chrono::Utc::now(),
+    );
+    let post = async |xml: &str| {
+        let body = query(&[("SAMLRequest", STANDARD.encode(xml))]);
+        f.send("POST", path, &body, false, &cookie).await.0
+    };
+    assert_eq!(post(&xml).await, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        f.admin("/sessions").await["sessions"][0]["session_id"],
+        session["session_id"]
+    );
+    let key = f.store.shared_signing_key().unwrap();
+    f.store
+        .update_environment(
+            &f.id,
+            EnvironmentPatch {
+                settings: SettingsPatch {
+                    saml_request_certificate_pem: Some(key.stored.certificate_pem.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(post(&xml).await, StatusCode::BAD_REQUEST);
+    let untrusted = scimtest_core::signing::SigningKey::generate(
+        "city-college".into(),
+        scimtest_core::signing::CertificateValidity::Standard,
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    assert_eq!(
+        post(&sign_xml(&xml, &untrusted).unwrap()).await,
+        StatusCode::BAD_REQUEST
+    );
+    let missing = xml.replace(&format!(r#" Destination="{destination}""#), "");
+    assert_eq!(
+        post(&sign_xml(&missing, &key).unwrap()).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        f.admin("/sessions").await["sessions"][0]["session_id"],
+        session["session_id"]
+    );
+    assert_eq!(post(&sign_xml(&xml, &key).unwrap()).await, StatusCode::OK);
+    assert!(
+        f.admin("/sessions").await["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
 }

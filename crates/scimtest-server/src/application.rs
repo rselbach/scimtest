@@ -265,7 +265,7 @@ pub struct PublicKey {
 fn standard_base64(value: &str) -> Result<Vec<u8>, base64::DecodeError> {
     GeneralPurpose::new(
         &alphabet::STANDARD,
-        GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+        GeneralPurposeConfig::new().with_decode_allow_trailing_bits(false),
     )
     .decode(value.replace(['\r', '\n'], ""))
 }

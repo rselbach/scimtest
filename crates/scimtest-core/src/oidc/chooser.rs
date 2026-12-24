@@ -1,6 +1,58 @@
 use super::{authorize::Request, *};
 
+pub(super) struct ChooserCsrfToken {
+    pub environment: String,
+    flow: &'static str,
+    browser_binding: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+impl Identity {
+    pub(crate) fn issue_chooser_csrf(
+        &self,
+        environment: &str,
+        flow: &'static str,
+        browser_binding: &str,
+    ) -> Result<String> {
+        let mut memory = self.memory()?;
+        let now = Utc::now();
+        memory.prune(now);
+        Memory::evict_oldest(&mut memory.chooser_csrf, 1000, |token| token.expires_at);
+        let value = random_secret(32);
+        memory.chooser_csrf.insert(
+            value.clone(),
+            ChooserCsrfToken {
+                environment: environment.into(),
+                flow,
+                browser_binding: browser_binding.into(),
+                expires_at: now + Duration::minutes(15),
+            },
+        );
+        Ok(value)
+    }
+    pub(crate) fn consume_chooser_csrf(
+        &self,
+        environment: &str,
+        flow: &str,
+        cookie: &str,
+        value: &str,
+    ) -> Result<bool> {
+        let mut memory = self.memory()?;
+        let valid = memory.chooser_csrf.get(value).is_some_and(|token| {
+            token.expires_at > Utc::now()
+                && token.environment == environment
+                && token.flow == flow
+                && constant_equal(&token.browser_binding, cookie)
+        });
+        if valid {
+            memory.chooser_csrf.remove(value);
+        }
+        Ok(valid)
+    }
+}
+
 pub struct ChooserOptions {
+    pub csrf_token: String,
     pub login_hint: String,
     pub selected_user_id: String,
     pub selected_strength: String,
@@ -45,6 +97,7 @@ impl Request {
                 ),
             });
         ChooserOptions {
+            csrf_token: String::new(),
             login_hint,
             selected_user_id,
             selected_strength: self

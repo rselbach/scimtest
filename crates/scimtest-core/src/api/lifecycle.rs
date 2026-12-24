@@ -50,7 +50,7 @@ pub(super) async fn get_run(
 enum Start {
     Joiner(JoinerInput),
     Mover(MoverInput),
-    Leaver(String),
+    Leaver(String, String),
 }
 async fn start(state: ApiState, id: String, input: Start) -> Result<impl IntoResponse, ApiError> {
     let base = format!("http://{}", state.host);
@@ -59,7 +59,9 @@ async fn start(state: ApiState, id: String, input: Start) -> Result<impl IntoRes
         let run = match input {
             Start::Joiner(input) => identity.start_joiner(&id, input, scim),
             Start::Mover(input) => identity.start_mover(&id, input, scim),
-            Start::Leaver(user) => identity.start_leaver(&id, &user, scim),
+            Start::Leaver(user, issuer_base) => {
+                identity.start_leaver_with_base(&id, &user, scim, &issuer_base)
+            }
         }?;
         Ok(Json(run.with_browser_urls(&base, &id)))
     })
@@ -98,7 +100,8 @@ pub(super) async fn leaver(
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
     let input: Leaver = decode_optional(&headers, &body)?;
-    start(state, id, Start::Leaver(input.user_id)).await
+    let base = keys::effective_base(&state.store, &state.tunnel, &state.host, &headers)?;
+    start(state, id, Start::Leaver(input.user_id, base)).await
 }
 
 pub(super) fn router(state: ApiState) -> Router {
@@ -122,13 +125,11 @@ pub(super) async fn boundary(
         .headers()
         .get(header::HOST)
         .and_then(|host| host.to_str().ok());
-    let origin = request.headers().get(header::ORIGIN);
     let mut response = if host != Some(&state.host) {
         ApiError(StatusCode::FORBIDDEN, "Invalid local host".into()).into_response()
     } else if request.method() != Method::GET
         && request.method() != Method::HEAD
-        && origin
-            .is_some_and(|origin| origin.as_bytes() != format!("http://{}", state.host).as_bytes())
+        && super::request::cross_origin(&request)
     {
         ApiError(
             StatusCode::FORBIDDEN,

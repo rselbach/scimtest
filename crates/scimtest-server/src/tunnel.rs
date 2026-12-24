@@ -6,7 +6,6 @@ use crate::{
     store::ApplicationProfile,
 };
 use futures_util::{SinkExt, Stream, StreamExt};
-use rand::seq::SliceRandom;
 use scimtest_protocol::Message;
 use std::{
     collections::HashMap,
@@ -102,7 +101,7 @@ pub(crate) fn register(
         } else {
             let mut chosen = None;
             for _ in 0..10 {
-                let id = random_id();
+                let id = random_id().map_err(|error| (1011, error.to_string()))?;
                 if id != reserved_root
                     && !tunnels.contains_key(&id)
                     && !state
@@ -254,56 +253,19 @@ impl Drop for Session {
     }
 }
 
-fn random_id() -> String {
-    let adjectives = [
-        "airconditioned",
-        "blanket",
-        "campus",
-        "chicken",
-        "cosmic",
-        "deans",
-        "dreamatorium",
-        "greendale",
-        "human",
-        "paintball",
-        "pillow",
-        "remedial",
-        "study",
-    ];
-    let nouns = [
-        "annex",
-        "beetle",
-        "changnesia",
-        "dean",
-        "diorama",
-        "inspector",
-        "meowmeow",
-        "pelton",
-        "popper",
-        "room",
-        "timeline",
-        "troy",
-        "winger",
-    ];
-    let suffixes = [
-        "club",
-        "college",
-        "committee",
-        "fort",
-        "group",
-        "heist",
-        "night",
-        "party",
-        "quest",
-        "semester",
-        "table",
-        "year",
-    ];
-    let mut random = rand::thread_rng();
-    format!(
-        "{}-{}-{}",
-        adjectives.choose(&mut random).expect("nonempty words"),
-        nouns.choose(&mut random).expect("nonempty words"),
-        suffixes.choose(&mut random).expect("nonempty words")
-    )
+fn random_id() -> anyhow::Result<String> {
+    crate::auth::random_hex(16)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tunnel_ids_are_unique_lowercase_hex() {
+        let mut ids = std::collections::HashSet::new();
+        for _ in 0..256 {
+            let id = super::random_id().unwrap();
+            assert!(crate::auth::valid_hex(&id, 32));
+            assert!(ids.insert(id));
+        }
+    }
 }

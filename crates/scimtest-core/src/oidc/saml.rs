@@ -65,7 +65,7 @@ impl Identity {
             authn_time: now,
             authn_context: PASSWORD_CONTEXTS[0].into(),
         };
-        if truthy(param(values, "deny")) {
+        if post && truthy(param(values, "deny")) {
             let key = self.0.store.active_signing_key(&environment.id)?;
             let posted = build_response(
                 &directory,
@@ -100,12 +100,12 @@ impl Identity {
             } else {
                 !param(values, "user_id").trim().is_empty()
             };
-        let chooser = !selection
-            && (!post
-                || !param(values, "SAMLRequest").is_empty()
-                || !param(values, "login_hint").is_empty()
-                || !param(values, "RelayState").is_empty());
-        if chooser {
+        if !post
+            || !selection
+                && ["SAMLRequest", "login_hint", "RelayState"]
+                    .iter()
+                    .any(|key| !param(values, key).is_empty())
+        {
             let options = request.chooser_options(
                 &directory,
                 values,

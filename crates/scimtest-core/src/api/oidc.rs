@@ -1,4 +1,3 @@
-pub(super) use super::chooser::chooser;
 use super::*;
 use crate::oidc::{Authorization, Identity, Logout, Parameters, ProtocolError};
 use axum::{body::Bytes, extract::Query, http::HeaderMap, response::Html, routing::post};
@@ -156,6 +155,12 @@ impl IntoResponse for ProtocolError {
         )
             .into_response();
         response.extensions_mut().insert(Failure(detail));
+        if self.status == 401 && self.code == "invalid_token" {
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Bearer realm=\"scimtest\""),
+            );
+        }
         if self.basic_challenge {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
@@ -181,13 +186,17 @@ pub(super) async fn protocol<T: Send + 'static>(
             ..ProtocolError::new("server_error", "identity operation failed")
         })?
 }
-fn issuer(state: &ApiState, headers: &HeaderMap, slug: &str) -> Result<String, ProtocolError> {
+pub(super) fn issuer(
+    state: &ApiState,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<String, ProtocolError> {
     Ok(format!(
         "{}/oidc/{slug}",
         keys::effective_base(&state.store, &state.tunnel, &state.host, headers)?
     ))
 }
-fn authorization(headers: &HeaderMap) -> String {
+pub(super) fn authorization(headers: &HeaderMap) -> String {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -195,7 +204,9 @@ fn authorization(headers: &HeaderMap) -> String {
         .into()
 }
 pub(super) fn cookie(headers: &HeaderMap, slug: &str) -> String {
-    let name = format!("scimtest_chooser_{slug}");
+    cookie_value(headers, &format!("scimtest_chooser_{slug}"))
+}
+pub(super) fn cookie_value(headers: &HeaderMap, name: &str) -> String {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -285,7 +296,7 @@ async fn authorize_post(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Response, ProtocolError> {
-    values.extend(form(&headers, &bytes)?);
+    super::chooser::merge_submission(&mut values, form(&headers, &bytes)?);
     authorize(state, slug, values, headers, true).await
 }
 async fn authorize(
@@ -304,23 +315,21 @@ async fn authorize(
     let state_for_cookie = state.clone();
     protocol(state, move |identity, _| {
         // Resolve RFC 9126 PAR request_uri if present
-        if let Some(request_uri) = values.get("request_uri").cloned()
-            && request_uri.starts_with("urn:ietf:params:oauth:request_uri:")
-        {
-            let dir = identity.directory(&slug)?;
-            let Some(par) = identity
-                .protocols()
-                .take_par(&dir.environment.id, &request_uri)
-            else {
+        if let Some(request_uri) = values.remove("request_uri") {
+            if values.len() != 1 || !values.contains_key("client_id") {
                 return Err(ProtocolError::new(
-                    "invalid_request_uri",
-                    "PAR request_uri is invalid, expired, or already redeemed",
+                    "invalid_request",
+                    "PAR requires only client_id and request_uri",
                 ));
-            };
-            for (k, v) in par.params {
-                values.entry(k).or_insert(v);
             }
-            values.remove("request_uri");
+            let dir = identity.directory(&slug)?;
+            let par = identity.protocols()
+                .take_par(&dir.environment.id, &request_uri, &values["client_id"])
+                .map_err(|code| ProtocolError::new(code, "PAR request_uri is invalid, expired, already redeemed, or belongs to another client"))?;
+            values = par.params;
+        }
+        if post {
+            super::chooser::verify_submission(&state_for_cookie, &slug, "oidc", &headers, &values)?;
         }
         let result = identity.authorize(&slug, &values, &session, local, &callback, post)?;
         match result {
@@ -345,12 +354,14 @@ async fn authorize(
                 set_cookie_for(&state_for_cookie, &mut response, &slug, &session, false);
                 Ok(response)
             }
-            Authorization::Chooser { directory, options } => {
-                let mut response =
-                    Html(chooser("OIDC sign-in", &directory, &values, &options)).into_response();
-                apply_security_headers(&mut response);
-                Ok(response)
-            }
+            Authorization::Chooser { directory, options } => super::chooser::render(
+                &state_for_cookie,
+                "oidc",
+                &headers,
+                &directory,
+                &values,
+                options,
+            ),
         }
     })
     .await
@@ -361,24 +372,17 @@ fn redirect(uri: &str) -> Response {
 pub(super) fn apply_security_headers(response: &mut Response) {
     let headers = response.headers_mut();
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("frame-ancestors 'none'"),
-    );
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static("frame-ancestors 'none'"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 }
-pub(super) fn set_cookie_for(
-    state: &ApiState,
-    response: &mut Response,
-    slug: &str,
-    session: &str,
-    clear: bool,
-) {
-    let path = if state.tunneled {
+pub(super) fn cookie_path(state: &ApiState) -> String {
+    if state.tunneled {
         state
             .tunnel
             .public_endpoint()
@@ -390,7 +394,16 @@ pub(super) fn set_cookie_for(
             .unwrap_or_else(|| "/".into())
     } else {
         "/".into()
-    };
+    }
+}
+pub(super) fn set_cookie_for(
+    state: &ApiState,
+    response: &mut Response,
+    slug: &str,
+    session: &str,
+    clear: bool,
+) {
+    let path = cookie_path(state);
     let secure = if state.tunneled { "; Secure" } else { "" };
     let value = format!(
         "scimtest_chooser_{slug}={session}; Path={path}; Max-Age={}; HttpOnly{secure}; SameSite=Lax",
@@ -432,8 +445,7 @@ async fn token(
     let authorization = authorization(&headers);
     let dpop_header = headers
         .get("dpop")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+        .map(|v| v.to_str().unwrap_or_default().to_owned());
     let identity = state.identity.clone();
     let requested_slug = slug.clone();
     let state_for_issuer = state.clone();
@@ -456,189 +468,9 @@ async fn token(
         None
     };
 
-    let grant_type = values.get("grant_type").map(String::as_str).unwrap_or("");
-    if grant_type == crate::protocols::GRANT_DEVICE_CODE {
-        let device_code = values
-            .get("device_code")
-            .map(String::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let store = state.store.clone();
-        let id_c = identity.clone();
-        let resp = tokio::task::spawn_blocking(move || -> Result<Value, ProtocolError> {
-            let dir = id_c.directory(&slug)?;
-            let grant = id_c
-                .protocols()
-                .poll_device_grant(&dir.environment.id, &device_code)
-                .map_err(|code| ProtocolError::new(code, "device grant poll state"))?;
-            let crate::protocols::DeviceGrantStatus::Approved { user_id, .. } = grant.status else {
-                return Err(ProtocolError::new("authorization_pending", "not approved"));
-            };
-            let user = dir
-                .users
-                .iter()
-                .find(|u| u.id == user_id && !u.deleted)
-                .ok_or_else(|| ProtocolError::new("access_denied", "user not found"))?;
-            let key = store.active_signing_key(&dir.environment.id)?;
-            let now = chrono::Utc::now();
-            let aud = if !grant.resource.is_empty() {
-                grant.resource.clone()
-            } else {
-                grant.client_id.clone()
-            };
-            let mut at_claims = json!({
-                "iss": issuer,
-                "sub": user.id,
-                "aud": aud,
-                "client_id": grant.client_id,
-                "scope": grant.scope,
-                "email": user.fields.email,
-                "iat": now.timestamp(),
-                "exp": (now + chrono::Duration::seconds(3600)).timestamp(),
-                "jti": format!("at_{}", uuid::Uuid::new_v4().simple()),
-            });
-            if let Some(ref jkt) = dpop_jkt {
-                at_claims["cnf"] = json!({ "jkt": jkt });
-            }
-            let access_token = crate::protocols::sign_typed_jwt(&key, "at+jwt", &at_claims)?;
-            let id_claims = json!({
-                "iss": issuer,
-                "sub": user.id,
-                "aud": grant.client_id,
-                "email": user.fields.email,
-                "name": format!("{} {}", user.fields.given_name, user.fields.family_name).trim().to_owned(),
-                "iat": now.timestamp(),
-                "exp": (now + chrono::Duration::seconds(3600)).timestamp(),
-            });
-            let id_token = crate::protocols::sign_typed_jwt(&key, "JWT", &id_claims)?;
-            Ok(json!({
-                "access_token": access_token,
-                "id_token": id_token,
-                "token_type": if dpop_jkt.is_some() { "DPoP" } else { "Bearer" },
-                "expires_in": 3600,
-                "scope": grant.scope,
-            }))
-        })
-        .await
-        .map_err(|_| ProtocolError::new("server_error", "device grant task failed"))??;
-        identity.notify_changed();
-        return Ok(Json(resp).into_response());
-    }
-
-    if grant_type == crate::protocols::GRANT_TOKEN_EXCHANGE {
-        let store = state.store.clone();
-        let id_c = identity.clone();
-        let resp = tokio::task::spawn_blocking(move || -> Result<Value, ProtocolError> {
-            let dir = id_c.directory(&slug)?;
-            let subject_token = values
-                .get("subject_token")
-                .map(String::as_str)
-                .unwrap_or("")
-                .trim();
-            if subject_token.is_empty() {
-                return Err(ProtocolError::new(
-                    "invalid_request",
-                    "token-exchange requires `subject_token`",
-                ));
-            }
-            let subject_claims = crate::protocols::decode_jwt_payload(subject_token);
-            let sub = subject_claims
-                .as_ref()
-                .and_then(|v| v.get("sub").and_then(Value::as_str))
-                .unwrap_or("subject_opaque")
-                .to_owned();
-            let prev_act = subject_claims.as_ref().and_then(|v| v.get("act").cloned());
-            let actor_sub = values
-                .get("actor_token")
-                .and_then(|tok| crate::protocols::decode_jwt_payload(tok))
-                .and_then(|v| v.get("sub").and_then(Value::as_str).map(str::to_owned))
-                .or_else(|| values.get("client_id").cloned())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| dir.environment.settings.oidc_client_id.clone());
-
-            let mut act_obj = json!({ "sub": actor_sub });
-            if let Some(prev) = prev_act {
-                act_obj["act"] = prev;
-            }
-            let actor_chain = crate::protocols::flatten_act_chain(Some(&act_obj));
-
-            let requested_type = values
-                .get("requested_token_type")
-                .map(String::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(crate::protocols::TOKEN_TYPE_ACCESS);
-            let typ = if requested_type == crate::protocols::TOKEN_TYPE_ID_JAG {
-                "oauth-id-jag+jwt"
-            } else {
-                "at+jwt"
-            };
-            let aud = values
-                .get("resource")
-                .or_else(|| values.get("audience"))
-                .cloned()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| dir.environment.settings.oidc_client_id.clone());
-            let scope = values
-                .get("scope")
-                .cloned()
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    subject_claims
-                        .as_ref()
-                        .and_then(|v| v.get("scope").and_then(Value::as_str).map(str::to_owned))
-                })
-                .unwrap_or_else(|| "openid profile email".into());
-
-            let key = store.active_signing_key(&dir.environment.id)?;
-            let now = chrono::Utc::now();
-            let mut claims = json!({
-                "iss": issuer,
-                "sub": sub,
-                "aud": aud,
-                "scope": scope,
-                "act": act_obj,
-                "iat": now.timestamp(),
-                "exp": (now + chrono::Duration::seconds(3600)).timestamp(),
-                "jti": format!("tx_{}", uuid::Uuid::new_v4().simple()),
-            });
-            if let Some(ref jkt) = dpop_jkt {
-                claims["cnf"] = json!({ "jkt": jkt });
-            }
-            let issued_jwt = crate::protocols::sign_typed_jwt(&key, typ, &claims)?;
-            id_c.protocols()
-                .record_exchange(crate::protocols::TokenExchangeRecord {
-                    id: format!("ex_{}", uuid::Uuid::new_v4().simple()),
-                    environment_id: dir.environment.id.clone(),
-                    created_at: now.to_rfc3339(),
-                    subject: sub,
-                    actor_chain,
-                    audience: aud,
-                    issued_token_type: requested_type.to_owned(),
-                    dpop_jkt: dpop_jkt.clone(),
-                    issued_jwt: issued_jwt.clone(),
-                });
-            Ok(json!({
-                "access_token": issued_jwt,
-                "issued_token_type": requested_type,
-                "token_type": if dpop_jkt.is_some() { "DPoP" } else { "Bearer" },
-                "expires_in": 3600,
-                "scope": scope,
-            }))
-        })
-        .await
-        .map_err(|_| ProtocolError::new("server_error", "token exchange task failed"))??;
-        identity.notify_changed();
-        return Ok(Json(resp).into_response());
-    }
-
-    let mut result = identity
-        .token_exchange(slug.clone(), values.clone(), authorization, issuer.clone())
+    let result = identity
+        .token_exchange(slug, values, authorization, issuer, dpop_jkt)
         .await?;
-    // If a valid DPoP proof or RFC 8707 `resource` was sent on standard grant, bind cnf.jkt / aud cleanly
-    if let Some(jkt) = dpop_jkt {
-        result["token_type"] = json!("DPoP");
-        result["dpop_jkt"] = json!(jkt);
-    }
     Ok(Json(result).into_response())
 }
 form_endpoint!(introspect, introspect);
@@ -656,15 +488,18 @@ async fn revoke(
     .await
 }
 async fn userinfo(
+    method: Method,
     State(state): State<ApiState>,
     Path(slug): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ProtocolError> {
     protocol(state.clone(), move |identity, _| {
-        Ok(Json(identity.userinfo(
+        Ok(Json(identity.userinfo_with_proof(
             &slug,
             &authorization(&headers),
             &issuer(&state, &headers, &slug)?,
+            method.as_str(),
+            headers.get("dpop").and_then(|v| v.to_str().ok()),
         )?))
     })
     .await
