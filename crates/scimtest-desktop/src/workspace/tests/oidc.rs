@@ -94,7 +94,7 @@ fn playground_fixture() -> Fixture {
     store
         .seed_sample(&environment.id)
         .expect("seed the Greendale sample");
-    let executor = tokio::runtime::Runtime::new().expect("start tokio");
+    let executor = super::test_executor();
     let tunnel = {
         let _entered = executor.enter();
         scimtest_core::tunnel::Service::new(store.clone(), None, 1)
@@ -130,7 +130,6 @@ fn playground_fixture() -> Fixture {
     let mut fixture = Fixture {
         rt,
         updates,
-        time: 0.0,
         store,
         _directory: directory,
         _executor: executor,
@@ -152,13 +151,17 @@ pub(super) fn reveal(fixture: &mut Fixture, scroll: &str, key: &str) {
             .find(key)
             .unwrap_or_else(|| panic!("no element keyed {key}"));
         if (top..top + height).contains(&y) {
+            fixture.settle();
             return;
         }
         let (x, middle) = fixture.rt.find(scroll).expect("the scroll area");
-        fixture
-            .rt
-            .wheel(x, middle, if y < top { 150.0 } else { -150.0 });
-        fixture.settle();
+        let delta = if y < top {
+            (top - y).clamp(150.0, (height * 0.75).max(150.0))
+        } else {
+            -((y - (top + height)).clamp(150.0, (height * 0.75).max(150.0)))
+        };
+        fixture.rt.wheel(x, middle, delta);
+        fixture.frame();
     }
     panic!("could not scroll {key} into view");
 }

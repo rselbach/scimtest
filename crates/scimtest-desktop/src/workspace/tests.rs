@@ -16,11 +16,18 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
 
+pub(super) fn test_executor() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("start tokio")
+}
+
 /// A workspace on a seeded Greendale store, driven through Rune's headless runtime.
 pub(crate) struct Fixture {
     pub rt: Runtime<Workspace>,
     updates: mpsc::Receiver<Update>,
-    time: f64,
     pub store: Store,
     _directory: tempfile::TempDir,
     _executor: tokio::runtime::Runtime,
@@ -43,7 +50,7 @@ impl Fixture {
         store
             .seed_sample(&environment.id)
             .expect("seed the Greendale sample");
-        let executor = tokio::runtime::Runtime::new().expect("start tokio");
+        let executor = test_executor();
         let tunnel = {
             let _entered = executor.enter();
             scimtest_core::tunnel::Service::new(store.clone(), config, 1)
@@ -77,7 +84,6 @@ impl Fixture {
         Self {
             rt,
             updates,
-            time: 0.0,
             store,
             _directory: directory,
             _executor: executor,
@@ -88,15 +94,18 @@ impl Fixture {
         &self.rt.state
     }
 
-    pub fn frame(&mut self) {
-        self.time += 1.0 / 60.0;
-        self.rt.frame(self.time);
+    pub fn frame(&mut self) -> bool {
+        self.rt.frame(1.0 / 60.0)
     }
 
     /// Runs frames until animations such as a dialog's entrance have landed.
     pub fn settle(&mut self) {
-        for _ in 0..60 {
-            self.frame();
+        if !self.frame() {
+            return;
+        }
+        self.rt.settle_all();
+        if self.rt.frame(1.0) {
+            let _ = self.rt.frame(1.0);
         }
     }
 
