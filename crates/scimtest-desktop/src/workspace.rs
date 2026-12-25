@@ -195,6 +195,7 @@ pub struct Workspace {
     scim_refreshing: bool,
     identity_refresh_pending: bool,
     identity_refreshing: bool,
+    countdown_watch: tokio::sync::watch::Sender<bool>,
     executor: tokio::runtime::Handle,
     oidc: oidc::Inspector,
     saml: saml::Inspector,
@@ -302,6 +303,7 @@ impl Workspace {
             scim_refreshing: false,
             identity_refresh_pending: false,
             identity_refreshing: false,
+            countdown_watch: tokio::sync::watch::channel(false).0,
             executor,
             oidc: oidc::Inspector::default(),
             saml: saml::Inspector::default(),
@@ -512,17 +514,37 @@ impl Workspace {
             }
         });
         let lander = self.lander.clone();
+        let mut countdown = self.countdown_watch.subscribe();
         self.executor.spawn(async move {
-            let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
             loop {
-                ticks.tick().await;
-                lander.send(|view, _| {
-                    if !matches!(view.tab, Tab::Resilience | Tab::Lifecycle) || view.busy {
-                        return false;
+                while !*countdown.borrow_and_update() {
+                    if countdown.changed().await.is_err() {
+                        return;
                     }
-                    view.refresh_identity();
-                    false
-                });
+                }
+                let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+                ticks.tick().await;
+                loop {
+                    tokio::select! {
+                        changed = countdown.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            if !*countdown.borrow() {
+                                break;
+                            }
+                        }
+                        _ = ticks.tick() => {
+                            lander.send(|view, _| {
+                                if !view.needs_countdown_tick() || view.busy {
+                                    return false;
+                                }
+                                view.refresh_identity();
+                                false
+                            });
+                        }
+                    }
+                }
             }
         });
         let lander = self.lander.clone();
@@ -831,6 +853,29 @@ impl Workspace {
         self.resilience_active() || self.resilience.manual.active()
     }
 
+    pub(super) fn needs_countdown_tick(&self) -> bool {
+        match self.tab {
+            Tab::Resilience => self.resilience_active(),
+            Tab::Lifecycle => self
+                .lifecycle
+                .runs
+                .iter()
+                .any(|run| matches!(run.status.as_str(), "running" | "waiting")),
+            _ => false,
+        }
+    }
+
+    pub(super) fn sync_countdown_watch(&self) {
+        let active = self.needs_countdown_tick();
+        self.countdown_watch.send_if_modified(|current| {
+            if *current == active {
+                return false;
+            }
+            *current = active;
+            true
+        });
+    }
+
     pub(crate) fn armed_fault_summary(&self) -> Option<String> {
         if let Some(run) = &self.resilience.run
             && run.active()
@@ -968,6 +1013,7 @@ impl Workspace {
         self.scim_view = Default::default();
         self.resilience = Default::default();
         self.lifecycle = Default::default();
+        self.sync_countdown_watch();
         self.refresh_mock_scim();
         self.refresh_protocols();
         self.refresh_ldap();
@@ -1031,6 +1077,7 @@ impl Workspace {
             return;
         }
         self.tab = tab;
+        self.sync_countdown_watch();
         if let Some(group) = SidebarGroup::for_tab(tab) {
             self.collapsed_groups.remove(&group);
         }

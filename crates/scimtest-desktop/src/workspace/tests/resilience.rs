@@ -222,3 +222,36 @@ fn inspector_links_and_open_built_in_rp_navigate() {
         Some(WorkspacePanel::OidcPlayground)
     );
 }
+
+#[test]
+fn countdown_ticker_only_runs_when_active_on_resilience_or_lifecycle() {
+    let (mut fixture, _) = fault_injection();
+    assert!(
+        !*fixture.state().countdown_watch.borrow(),
+        "idle Fault Injection tab should not run the 1s ticker"
+    );
+    fixture.click("arm-token-outage");
+    fixture.wait("the armed scenario", |state| {
+        !state.busy && state.resilience_active()
+    });
+    assert!(
+        *fixture.state().countdown_watch.borrow(),
+        "armed Fault Injection scenario should enable the 1s ticker"
+    );
+    fixture.click("nav-Users");
+    assert!(
+        !*fixture.state().countdown_watch.borrow(),
+        "leaving Fault Injection should pause the 1s ticker"
+    );
+    fixture.click("nav-Fault Injection");
+    assert!(
+        *fixture.state().countdown_watch.borrow(),
+        "returning to armed Fault Injection should resume the 1s ticker"
+    );
+    fixture.click("resilience-disarm");
+    fixture.wait("disarm", |state| !state.busy && !state.resilience_active());
+    assert!(
+        !*fixture.state().countdown_watch.borrow(),
+        "disarming should stop the 1s ticker"
+    );
+}

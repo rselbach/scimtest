@@ -72,7 +72,9 @@ impl Store {
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         crate::persistence::initialize(&mut connection, path)?;
         crate::legacy::import(&mut connection, path)?;
-        connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+        )?;
         let (revision, _) = watch::channel(0);
         Ok(Self(Arc::new(Inner {
             connection: Mutex::new(connection),

@@ -90,6 +90,7 @@ impl Workspace {
                             view.resilience.run = snapshot.run;
                             view.resilience.manual = snapshot.manual;
                             view.lifecycle.runs = snapshot.lifecycle;
+                            view.sync_countdown_watch();
                         }
                         Err(error) => view.fail(error.description),
                     }
