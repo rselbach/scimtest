@@ -30,6 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-core-tests
+          cache-on-failure: true
       - name: Validate desktop version
         shell: bash
         run: |
@@ -86,6 +87,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: desktop-macos-arm64
+          cache-on-failure: true
       - name: Build desktop executable
         run: ./packaging/rust/build-desktop.sh build/scimtest-desktop "${RELEASE_VERSION#v}" macos
       - uses: actions/upload-artifact@v7
@@ -108,6 +110,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: desktop-linux-amd64
+          cache-on-failure: true
       - name: Build desktop executable
         run: ./packaging/rust/build-desktop.sh build/scimtest-desktop "${RELEASE_VERSION#v}" linux
       - uses: actions/upload-artifact@v7
@@ -210,14 +213,6 @@ jobs:
             platform: linux
             arch: arm64
             target: aarch64-unknown-linux-musl
-          - runner: macos-26
-            platform: darwin
-            arch: arm64
-            target: aarch64-apple-darwin
-          - runner: macos-26
-            platform: darwin
-            arch: amd64
-            target: x86_64-apple-darwin
     env:
       SERVER_TARGET: ${{ matrix.target }}
       SERVER_PLATFORM: ${{ matrix.platform }}
@@ -230,8 +225,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: server-${{ matrix.platform }}-${{ matrix.arch }}
+          cache-on-failure: true
       - name: Install musl compiler
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools
@@ -250,6 +245,33 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-server-darwin:
+    name: Server (darwin/arm64 + amd64)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: server-darwin
+          cache-on-failure: true
+      - name: Build and package Rust server for macOS
+        shell: bash
+        run: |
+          for pair in "aarch64-apple-darwin arm64" "x86_64-apple-darwin amd64"; do
+            read -r target arch <<<"${pair}"
+            cargo build --locked --release --target "${target}" -p scimtest-server
+            ./packaging/rust/package-server.sh "target/${target}/release/scimtest-server" dist "${RELEASE_VERSION#v}" darwin "${arch}"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scimtest-server-darwin-release
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   build-update-tool:
     name: Build update tool
     runs-on: ubuntu-24.04
@@ -259,6 +281,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: update-tool
+          cache-on-failure: true
       - name: Build update tool
         run: cargo build --release --locked -p scimtest-update-tool
       - uses: actions/upload-artifact@v7
@@ -270,7 +293,7 @@ jobs:
 
   package-server:
     name: Collect server archives
-    needs: [build-server]
+    needs: [build-server, build-server-darwin]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v7
