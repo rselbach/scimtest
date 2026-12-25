@@ -1,5 +1,4 @@
-#[path = "tunnel/server.rs"]
-mod server;
+use super::server;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Client, StatusCode};
 use scimtest_core::{

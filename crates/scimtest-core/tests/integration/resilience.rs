@@ -1,4 +1,13 @@
-mod chooser;
+mod chooser {
+    pub(super) async fn submit(
+        app: &axum::Router,
+        path: &str,
+        form: &str,
+        session: &str,
+    ) -> (axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        crate::chooser::submit(app, super::HOST, path, form, session).await
+    }
+}
 use axum::{
     Router,
     body::Body,
@@ -414,7 +423,7 @@ async fn flow_presets_apply_once_after_explicit_and_manually_armed_faults() {
     );
     let code = f.code().await;
     let (_, _, body) = f.redeem(&f.form("authorization_code", &code)).await;
-    let healthy = crate::claims(&body);
+    let healthy = self::claims(&body);
     assert!(healthy["exp"].as_i64() > healthy["iat"].as_i64());
     f.identity
         .arm_resilience(&f.id, "saml-auth-failed", 0)

@@ -1,6 +1,14 @@
-mod chooser;
-#[path = "tunnel/server.rs"]
-mod server;
+mod chooser {
+    pub(super) async fn submit(
+        app: &axum::Router,
+        path: &str,
+        form: &str,
+        session: &str,
+    ) -> (axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        crate::chooser::submit(app, super::HOST, path, form, session).await
+    }
+}
+use super::server;
 
 use axum::{
     Router,
