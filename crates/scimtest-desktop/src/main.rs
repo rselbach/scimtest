@@ -165,7 +165,13 @@ fn main() -> Result<()> {
     {
         eprintln!("Set application icon: {error}");
     }
-    let executor = tokio::runtime::Runtime::new()?;
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get().clamp(2, 4))
+        .unwrap_or(2);
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .enable_all()
+        .build()?;
     if let Some(state) = std::env::var_os("SCIMTEST_PREVIEW_STATE") {
         return preview(executor, PathBuf::from(state));
     }

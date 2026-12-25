@@ -58,6 +58,13 @@ impl Identity {
     }
     pub(super) fn expire_sessions(&self) {
         let result = (|| -> Result<()> {
+            {
+                let mut memory = self.memory()?;
+                memory.prune(Utc::now());
+                if memory.sessions.is_empty() {
+                    return Ok(());
+                }
+            }
             let directories = self.0.store.snapshot()?;
             let mut memory = self.memory()?;
             memory.prune(Utc::now());
