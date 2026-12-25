@@ -12,71 +12,87 @@ fn wizard(fixture: &Fixture) -> (Section, String, bool) {
     (settings.section, state.message.clone(), state.failed)
 }
 
-#[test]
-fn tabbing_moves_through_every_environment_field() {
-    for (section, want) in [
-        (Section::General, 2),
-        (Section::Oidc, 11),
-        (Section::Saml, 11),
-        (Section::Scim, 2),
-    ] {
-        let mut fixture = Fixture::new();
-        fixture.rt.update(move |state, _| {
-            let environment = state
-                .directory()
-                .map(|directory| directory.environment.clone());
-            state.edit_environment(environment.as_ref());
-            if let Some(Editor::Environment { settings, .. }) = &mut state.editor {
-                settings.section = section;
-                settings.toggles.insert("oidc_enabled", true);
-                settings.toggles.insert("saml_enabled", true);
-                settings.toggles.insert("scim_enabled", true);
-            }
-            state
-                .disclosures
-                .extend(["oidc-claims", "saml-signing", "saml-mappings"]);
-        });
-        fixture.settle();
-        for (key, shift) in [("tab", false), ("shift-tab", true)] {
-            let mut visited = Vec::new();
-            for _ in 0..100 {
-                fixture.rt.key(rune::KeyEvent {
-                    key: Key::Tab,
-                    mods: rune::Mods {
-                        shift,
-                        ..Default::default()
-                    },
-                });
-                fixture.frame();
-                fixture.frame();
-                let elements = fixture.rt.elements();
-                let Some(focused) = elements.iter().find(|element| element.focused) else {
-                    continue;
-                };
-                let in_panel = elements.iter().any(|element| {
-                    element.key.as_deref() == Some("environment-setup-panel")
-                        && focused.path.starts_with(&element.path)
-                });
-                if !in_panel || focused.role != "textbox" {
-                    continue;
-                }
-                // Rune reveals focus in the nearest scroll view only, and a text area scrolls
-                // itself, so only single-line fields are checked against the panel's viewport.
-                let [_, top, _, height] = focused.visible;
-                assert!(
-                    focused.path.contains("/scroll/")
-                        || (height > 0.0 && top >= 0.0 && top + height <= 788.0),
-                    "{key}: {} is out of view at {:?}",
-                    focused.path,
-                    focused.visible
-                );
-                if !visited.contains(&focused.path) {
-                    visited.push(focused.path.clone());
-                }
-            }
-            assert_eq!(visited.len(), want, "{section:?} {key}: {visited:#?}");
+fn assert_section_tabbing(section: Section, want: usize) {
+    let mut fixture = Fixture::new();
+    fixture.rt.update(move |state, _| {
+        let environment = state
+            .directory()
+            .map(|directory| directory.environment.clone());
+        state.edit_environment(environment.as_ref());
+        if let Some(Editor::Environment { settings, .. }) = &mut state.editor {
+            settings.section = section;
+            settings.toggles.insert("oidc_enabled", true);
+            settings.toggles.insert("saml_enabled", true);
+            settings.toggles.insert("scim_enabled", true);
         }
+        state
+            .disclosures
+            .extend(["oidc-claims", "saml-signing", "saml-mappings"]);
+    });
+    fixture.settle();
+    for (key, shift) in [("tab", false), ("shift-tab", true)] {
+        let mut visited = Vec::new();
+        let mut seen_focus = std::collections::HashSet::new();
+        for _ in 0..100 {
+            fixture.rt.key(rune::KeyEvent {
+                key: Key::Tab,
+                mods: rune::Mods {
+                    shift,
+                    ..Default::default()
+                },
+            });
+            fixture.frame();
+            fixture.frame();
+            let elements = fixture.rt.elements();
+            let Some(focused) = elements.iter().find(|element| element.focused) else {
+                continue;
+            };
+            if !seen_focus.insert(focused.path.clone()) {
+                break;
+            }
+            let in_panel = elements.iter().any(|element| {
+                element.key.as_deref() == Some("environment-setup-panel")
+                    && focused.path.starts_with(&element.path)
+            });
+            if !in_panel || focused.role != "textbox" {
+                continue;
+            }
+            // Rune reveals focus in the nearest scroll view only, and a text area scrolls
+            // itself, so only single-line fields are checked against the panel's viewport.
+            let [_, top, _, height] = focused.visible;
+            assert!(
+                focused.path.contains("/scroll/")
+                    || (height > 0.0 && top >= 0.0 && top + height <= 788.0),
+                "{key}: {} is out of view at {:?}",
+                focused.path,
+                focused.visible
+            );
+            if !visited.contains(&focused.path) {
+                visited.push(focused.path.clone());
+            }
+        }
+        assert_eq!(visited.len(), want, "{section:?} {key}: {visited:#?}");
     }
+}
+
+#[test]
+fn tabbing_moves_through_every_general_environment_field() {
+    assert_section_tabbing(Section::General, 2);
+}
+
+#[test]
+fn tabbing_moves_through_every_oidc_environment_field() {
+    assert_section_tabbing(Section::Oidc, 11);
+}
+
+#[test]
+fn tabbing_moves_through_every_saml_environment_field() {
+    assert_section_tabbing(Section::Saml, 11);
+}
+
+#[test]
+fn tabbing_moves_through_every_scim_environment_field() {
+    assert_section_tabbing(Section::Scim, 2);
 }
 
 #[test]
