@@ -1,5 +1,14 @@
-mod chooser;
-#[path = "lifecycle/target.rs"]
+mod chooser {
+    pub(super) async fn submit(
+        app: &axum::Router,
+        path: &str,
+        form: &str,
+        session: &str,
+    ) -> (axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        crate::chooser::submit(app, super::HOST, path, form, session).await
+    }
+}
+#[path = "../lifecycle/target.rs"]
 mod target;
 use axum::{
     Router,

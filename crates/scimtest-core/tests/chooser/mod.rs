@@ -8,6 +8,7 @@ use tower::ServiceExt;
 
 pub async fn submit(
     app: &Router,
+    host: &str,
     path: &str,
     form: &str,
     session: &str,
@@ -16,7 +17,7 @@ pub async fn submit(
         Request::builder()
             .method(method)
             .uri(uri)
-            .header("Host", super::HOST)
+            .header("Host", host)
     };
     let page = app
         .clone()
