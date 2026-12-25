@@ -69,12 +69,16 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Optimize heavy crypto and native crates in dev/test so `cargo clippy` and `cargo test`
-# share one artifact graph without regressing test runtime (e.g. RSA keygen, SQLite).
+# Optimize heavy crypto, codec, and layout/text crates in dev/test so `cargo clippy` and
+# `cargo test` share one artifact graph without regressing test runtime (e.g. RSA keygen,
+# SQLite, 48 MiB tunnel WebSocket frames, and headless Rune UI layout/text shaping).
 [profile.dev.package.aes]
 opt-level = 2
 
 [profile.dev.package.aes-gcm]
+opt-level = 2
+
+[profile.dev.package.base64]
 opt-level = 2
 
 [profile.dev.package.bergshamra-crypto]
@@ -86,10 +90,19 @@ opt-level = 2
 [profile.dev.package.ed25519-dalek]
 opt-level = 2
 
+[profile.dev.package.harfrust]
+opt-level = 2
+
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
 
 [profile.dev.package.num-bigint-dig]
+opt-level = 2
+
+[profile.dev.package.parley]
+opt-level = 2
+
+[profile.dev.package.parley_engine]
 opt-level = 2
 
 [profile.dev.package.ring]
@@ -98,10 +111,31 @@ opt-level = 2
 [profile.dev.package.rsa]
 opt-level = 2
 
+[profile.dev.package.rune-motion]
+opt-level = 2
+
+[profile.dev.package.rune-taffy]
+opt-level = 2
+
+[profile.dev.package.rune-text]
+opt-level = 2
+
+[profile.dev.package.serde_json]
+opt-level = 2
+
 [profile.dev.package.sha1]
 opt-level = 2
 
 [profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.tungstenite]
 opt-level = 2
 
 [profile.release]
